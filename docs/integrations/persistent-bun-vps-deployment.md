@@ -1,6 +1,6 @@
 # Deploying a Persistent Bun Backend on Auto-Detecting PaaS/VPS
 
-**Path:** `docs/integration/persistent-bun-vps-deployment.md`  
+**Path:** `docs/integrations/persistent-bun-vps-deployment.md`
 **Author:** BIGDROPS Architecture  
 **Context:** Decoupling a React and Vite frontend from a persistent Bun backend within a single monorepo.
 
@@ -45,16 +45,9 @@ Before creating the archive, verify that source files do not contain plain-text 
 - Do not include local environment files (`.env`) in the archive.
 
 ### 3.2 Sanitized Manifest (`package.json`)
-The deployment archive must contain a modified copy of `package.json`. Prepare this file as follows:
+For this repository, use `package.backend.json` as the authoritative backend manifest. The Cloudzyro packager copies it to the archive root as `package.json`; do not hand-prune the root `package.json` or change backend dependency declarations for packaging.
 
-1. **Remove Frontend Dependencies:** Delete `vite`, `react`, `react-dom`, `@vitejs/plugin-react`, and user interface libraries from `dependencies` and `devDependencies`.
-2. **Remove Build Scripts:** Delete `"build": "vite build"`.
-3. **Configure the Start Command:** Set the entry point command:
-   ```json
-   "scripts": {
-     "start": "bun run server.ts"
-   }
-   ```
+The current backend manifest starts with `"start": "bun run server"`, which calls `"server": "bun server.ts"`.
 
 ### 3.3 Archive Exclusions
 When packaging the `.zip` or `.tar` archive, apply the following exclusion rules:
@@ -64,7 +57,9 @@ When packaging the `.zip` or `.tar` archive, apply the following exclusion rules
 | `node_modules/` | The target platform must install native binaries for its operating system. |
 | `.git/` | Prevents unnecessary archive size. |
 | `dist/` | Prevents buildpack confusion between pre-built assets and server code. |
-| `.env*` | Prevents credential exposure. |
+| Any basename beginning with `.env` (case-insensitive) | Prevents inclusion of local environment files and similarly named files. |
+| `.vault-runtime.env` and filenames ending in `.vault-runtime.env` | Prevents inclusion of local vault runtime environment files. |
+| Symbolic links | Prevents copying files or directories through links. |
 | `vite.config.js` | Prevents the buildpack from classifying the project as a Vite frontend. |
 | `index.html` | Prevents the buildpack from configuring static web routing. |
 | `bun.lock` | Prevents `--frozen-lockfile` failures caused by pruned dependencies. |
@@ -72,15 +67,19 @@ When packaging the `.zip` or `.tar` archive, apply the following exclusion rules
 > [!IMPORTANT]
 > The modified `package.json` contains fewer dependencies than the original `bun.lock`. If the lockfile is included, the platform runs `bun install --frozen-lockfile` and aborts. Excluding `bun.lock` forces a clean dependency resolution for backend modules only.
 
-### 3.4 Packaging Command Example
-Use a selective packaging tool to build the archive:
+### 3.4 Packaging Command
+Build this repository's archive from the repository root with the existing packager:
 
-```bash
-# Windows bsdtar
-bsdtar -a -cf cloudzyro-backend.zip src api public package.backend.json server.ts tsconfig.json
+```sh
+bun scripts/build-cloudzyro-backend-zip.cjs
 ```
 
-Ensure the archive places `package.backend.json` at the root as `package.json`.
+The script keeps the explicit backend input list and copies `package.backend.json` as `package.json`. It checks that the source root and selected `api/`, `src/`, and `public/` roots are real directories. It checks that `package.backend.json` and `server.ts` are regular files and that `tsconfig.json`, when present, is a regular file. It rejects symlinked roots or explicit files before staging. Recursive traversal skips symlinks and copies regular files only. It excludes every basename beginning with `.env` (case-insensitively), `.vault-runtime.env`, and filenames ending in `.vault-runtime.env`. It removes staging after successful packaging and after failures during staging or archive creation. Preflight failures occur before staging is touched, so an existing stage remains unchanged. Do not substitute a generic archive command that bypasses these checks. Inspect the archive by listing names and metadata only; do not print or extract environment or credential contents. Filename inspection cannot detect secret data inside a benign-named regular file.
+
+### 3.5 Runtime Environment Policy
+The server reads the repository-root `.env` only when `NODE_ENV` is exactly `development`. Missing or any other value does not enable `.env` loading. Existing process environment values, including empty strings, remain authoritative. The server never loads `.vault-runtime.env`. Production values must come from the host's platform environment configuration; local `.env` values are not copied into the backend archive.
+
+The root local development command `bun run start` sets `NODE_ENV=development` through `cross-env`. The backend manifest's production start path is `bun run server` -> `bun server.ts` and does not set development mode. Set and verify `NODE_ENV=production` in each production runtime through the host's authorized process inspection; a dashboard setting alone does not prove the effective process environment. Cloudzyro's current live value remains unverified by this repository guide.
 
 ---
 
@@ -94,34 +93,36 @@ Follow these steps to deploy to a PaaS:
    - The buildpack detects `package.json` without Vite indicators.
    - The buildpack selects the Bun runtime.
    - The platform executes `bun install` without frozen lockfile restrictions.
-   - The platform starts the process with `"start": "bun run server.ts"`.
-4. **Configure Environment:** In the platform dashboard, set all required environment variables (`VITE_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and AI provider keys). The container restarts with the new configuration.
+   - The platform runs the backend manifest's `"start": "bun run server"`, which invokes `"server": "bun server.ts"`.
+4. **Configure Environment:** Supply `SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` through the host's platform environment settings. The service-role key must remain compatible with existing `key_version` 1 provider records; do not rotate or replace it casually. If production contains `key_version` 2 provider records, the matching `BOLU_ENCRYPTION_KEY` is also required. Do not copy local `.env` values into the archive. Configure provider API keys only when the database provider pool does not supply an active connection. Never expose server credentials through frontend `VITE_*` variables. See the [Cloudzyro guide](./cloudzyro-deployment.md) for the repository-specific variable matrix. Verify the effective process environment through authorized host controls; dashboard configuration alone does not prove what the running process receives.
 
 ---
 
 ## 5. Implementation for Virtual Private Servers (VPS) and Docker
 
-When deploying to a raw virtual machine or container host, use a Dockerfile that implements the same isolation rules:
+When deploying to a raw virtual machine or container host, use the generated archive as the Docker build context. Extract it into an isolated temporary directory, add the Dockerfile there, and do not build from the unsanitized repository root. This keeps the archive's environment-file and symlink checks in effect. Use a Dockerfile such as:
 
 ```dockerfile
 FROM oven/bun:1 AS base
 WORKDIR /app
 
-# 1. Copy the sanitized backend manifest
-COPY package.backend.json package.json
+# 1. Install from the sanitized archive manifest
+COPY package.json ./
 
 # 2. Install backend dependencies without frozen lockfile
 RUN bun install
 
-# 3. Copy backend source code and configuration
+# 3. Copy files from the sanitized archive context
 COPY server.ts tsconfig.json ./
 COPY src/ ./src/
 COPY api/ ./api/
+COPY public/ ./public/
 
-# 4. Expose the server port and launch
+# 4. Set production mode, expose the port, and launch
+ENV NODE_ENV=production
 ENV PORT=8080
 EXPOSE 8080
-CMD ["bun", "run", "server.ts"]
+CMD ["bun", "run", "server"]
 ```
 
 ---
@@ -130,7 +131,7 @@ CMD ["bun", "run", "server.ts"]
 
 After the backend container is operational:
 
-1. Copy the public backend URL (for example, `https://bouxre-api.cloudzyro.app`).
+1. Copy the public backend URL (for example, `https://bourxe-api.cloudzyro.app`).
 2. Open the Vercel project settings for the frontend application.
 3. Update the `VITE_API_URL` environment variable with the backend domain.
 4. Redeploy the frontend on Vercel to apply the updated configuration.

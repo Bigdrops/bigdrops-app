@@ -15,6 +15,43 @@ import {
   isTransientResponseStatus,
 } from '../../pages/settings/bolu-provider/api'
 
+function canCreateSymlink(type: 'file' | 'directory'): boolean {
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), `bolu-symlink-probe-${type}-`))
+  const target = path.join(probeDir, 'target')
+  const link = path.join(probeDir, 'link')
+  try {
+    if (type === 'directory') {
+      fs.mkdirSync(target)
+      fs.symlinkSync(target, link, 'junction')
+    } else {
+      fs.writeFileSync(target, 'fixture-only')
+      fs.symlinkSync(target, link, 'file')
+    }
+    return fs.lstatSync(link).isSymbolicLink()
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (['EPERM', 'EACCES', 'ENOTSUP', 'UNKNOWN'].includes(code ?? '')) return false
+    throw error
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true })
+  }
+}
+
+const supportsFileSymlinks = canCreateSymlink('file')
+const supportsDirectorySymlinks = canCreateSymlink('directory')
+
+function createCloudzyroFixture(root: string): void {
+  fs.mkdirSync(path.join(root, 'api'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'src'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'public'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'package.backend.json'), JSON.stringify({ name: 'backend-fixture', dependencies: {} }))
+  fs.writeFileSync(path.join(root, 'server.ts'), 'export {}')
+  fs.writeFileSync(path.join(root, 'tsconfig.json'), '{}')
+  fs.writeFileSync(path.join(root, 'api', 'bolu-chat.ts'), 'export {}')
+  fs.writeFileSync(path.join(root, 'src', 'runtime.ts'), 'export {}')
+  fs.writeFileSync(path.join(root, 'public', '_redirects'), '/* /index.html 200')
+}
+
 describe('server.ts — Bun HTTP Server Router & CORS', () => {
   it('handles OPTIONS preflight with 204 and universal CORS headers', async () => {
     const req = new Request('http://localhost:8080/api/bolu-chat', {
@@ -474,7 +511,76 @@ describe('Cloudzyro Security Hardening — Environment, Health & Packaging', () 
     }
   })
 
-  it('does not follow benign-named symlinks to environment files inside or outside source', () => {
+  it(
+    'rejects symlinked api, src, and public source roots before staging',
+    { skip: !supportsDirectorySymlinks && 'Host does not permit actual directory symlink creation' },
+    () => {
+      const pkgScript = require('../../../scripts/build-cloudzyro-backend-zip.cjs') as {
+        buildCloudzyroBackendZip: (opts?: Record<string, unknown>) => unknown
+      }
+      for (const rootName of ['api', 'src', 'public']) {
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `bolu-pkg-${rootName}-root-link-`))
+        try {
+          const sourceRoot = path.join(tmpRoot, 'source')
+          const outsideRoot = path.join(tmpRoot, 'outside')
+          createCloudzyroFixture(sourceRoot)
+          fs.mkdirSync(outsideRoot)
+          fs.writeFileSync(path.join(outsideRoot, 'external.txt'), 'fixture-only')
+          const selectedRoot = path.join(sourceRoot, rootName)
+          fs.rmSync(selectedRoot, { recursive: true, force: true })
+          fs.symlinkSync(outsideRoot, selectedRoot, 'junction')
+          const stageDir = path.join(tmpRoot, 'stage')
+          const zipPath = path.join(tmpRoot, 'archive.zip')
+
+          assert.throws(
+            () => pkgScript.buildCloudzyroBackendZip({ sourceRoot, stageDir, zipPath }),
+            new RegExp(`Unsafe packaging directory: ${rootName}`),
+          )
+          assert.equal(fs.existsSync(path.join(stageDir, rootName, 'external.txt')), false)
+          assert.equal(fs.existsSync(stageDir), false)
+          assert.equal(fs.existsSync(zipPath), false)
+        } finally {
+          fs.rmSync(tmpRoot, { recursive: true, force: true })
+        }
+      }
+    },
+  )
+
+  it(
+    'rejects symlinked explicitly copied root files before staging',
+    { skip: !supportsFileSymlinks && 'Host does not permit actual file symlink creation' },
+    () => {
+      const pkgScript = require('../../../scripts/build-cloudzyro-backend-zip.cjs') as {
+        buildCloudzyroBackendZip: (opts?: Record<string, unknown>) => unknown
+      }
+      for (const fileName of ['package.backend.json', 'server.ts', 'tsconfig.json']) {
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bolu-pkg-root-file-link-'))
+        try {
+          const sourceRoot = path.join(tmpRoot, 'source')
+          createCloudzyroFixture(sourceRoot)
+          const externalFile = path.join(tmpRoot, 'external-secret-fixture.txt')
+          fs.writeFileSync(externalFile, 'fixture-only')
+          fs.rmSync(path.join(sourceRoot, fileName))
+          fs.symlinkSync(externalFile, path.join(sourceRoot, fileName), 'file')
+          const stageDir = path.join(tmpRoot, 'stage')
+          const zipPath = path.join(tmpRoot, 'archive.zip')
+
+          assert.throws(
+            () => pkgScript.buildCloudzyroBackendZip({ sourceRoot, stageDir, zipPath }),
+            new RegExp(`Unsafe packaging file: ${fileName}`),
+          )
+          assert.equal(fs.existsSync(stageDir), false)
+          assert.equal(fs.existsSync(zipPath), false)
+        } finally {
+          fs.rmSync(tmpRoot, { recursive: true, force: true })
+        }
+      }
+    },
+  )
+
+  it('does not follow benign-named symlinks to environment files inside or outside source', {
+    skip: !supportsFileSymlinks && 'Host does not permit actual file symlink creation',
+  }, () => {
     const pkgScript = require('../../../scripts/build-cloudzyro-backend-zip.cjs') as {
       copyDir: (source: string, destination: string) => void
     }
@@ -490,39 +596,9 @@ describe('Cloudzyro Security Hardening — Environment, Health & Packaging', () 
       fs.writeFileSync(outsideEnv, 'fixture=value')
       const inTreeLink = path.join(sourceRoot, 'settings.txt')
       const outsideLink = path.join(sourceRoot, 'external-settings.txt')
-      let needsSyntheticDirents = false
-
-      try {
-        fs.symlinkSync(inTreeEnv, inTreeLink, 'file')
-        fs.symlinkSync(outsideEnv, outsideLink, 'file')
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code
-        if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(code ?? '')) throw error
-        needsSyntheticDirents = true
-      }
-
-      if (needsSyntheticDirents) {
-        const originalReadDir = fs.readdirSync
-        const linkEntries = [inTreeLink, outsideLink].map((linkPath) => ({
-          name: path.basename(linkPath),
-          isDirectory: () => false,
-          isFile: () => false,
-          isSymbolicLink: () => true,
-        })) as unknown as fs.Dirent[]
-        ;(fs as any).readdirSync = (directory: fs.PathLike, options?: unknown) => {
-          const entries = originalReadDir(directory as any, options as any)
-          return path.resolve(String(directory)) === path.resolve(sourceRoot) && (options as any)?.withFileTypes
-            ? [...entries, ...linkEntries]
-            : entries
-        }
-        try {
-          pkgScript.copyDir(sourceRoot, destination)
-        } finally {
-          ;(fs as any).readdirSync = originalReadDir
-        }
-      } else {
-        pkgScript.copyDir(sourceRoot, destination)
-      }
+      fs.symlinkSync(inTreeEnv, inTreeLink, 'file')
+      fs.symlinkSync(outsideEnv, outsideLink, 'file')
+      pkgScript.copyDir(sourceRoot, destination)
 
       assert.equal(fs.existsSync(path.join(destination, 'regular.ts')), true)
       assert.equal(fs.existsSync(path.join(destination, 'settings.txt')), false)

@@ -1,5 +1,45 @@
 # Cloudzyro Deployment and Connection Guide
+Connect Codex
+Takes about a minute.
 
+1
+In a terminal, add Cloudzyro to Codex:
+
+codex mcp add cloudzyro --url https://api.cloudzyro.com/mcp
+Copycommand
+The Codex app and IDE extension share these settings. You can also add it there: open Settings, then MCP servers, then Add server, choose Streamable HTTP and paste the address.
+
+2
+Then sign in:
+
+codex mcp login cloudzyro
+Copycommand
+Your browser opens (in the app or extension, select Authenticate). Sign in to Cloudzyro in your browser, choose this workspace and select Allow.
+
+3
+Open Codex in your site's folder and ask:
+
+Put this site online with Cloudzyro.Connect Other AI tools
+Takes about a minute.
+
+1
+Add Cloudzyro as a remote MCP server.
+
+Any AI tool that can use remote MCP servers with sign-in can deploy to Cloudzyro. In its MCP settings, add a server using Streamable HTTP (sometimes just called HTTP) with this address:
+
+https://api.cloudzyro.com/mcp
+Copyaddress
+2
+Sign in when your tool asks.
+
+There are no keys to copy. Sign in to Cloudzyro in your browser, choose this workspace and select Allow.
+
+3
+Then ask it:
+
+Put this site online with Cloudzyro.
+Copyprompt
+AI tools sometimes rename their settings. If a step doesn't match what you see, add the same address in your tool's MCP settings and sign in when it asks. Still stuck? Email support@cloudzyro.com.
 This document is the repository-specific operational reference for deploying, configuring, verifying, and maintaining the BIGDROPS / BOUXRE persistent Bun backend on Cloudzyro, and connecting it to the Vercel-hosted frontend and Capacitor Android client.
 
 > **Evidence Classification:**
@@ -42,17 +82,15 @@ Cloudzyro Persistent Bun Container (server.ts)
   └── /api/edit-payment-caption      -> Void payment Telegram caption update
 ```
 
-### 2.2 Discrepancies in the Generic Deployment Guide
+### 2.2 Cloudzyro-Specific Details
 
-`OBSERVATION`: Independent inspection of the repository reveals several differences between [`docs/integrations/persistent-bun-vps-deployment.md`](./persistent-bun-vps-deployment.md) and the actual Cloudzyro implementation:
+The generic guide describes the shared archive and runtime policy. These Cloudzyro-specific values remain:
 
-| Topic | Generic Guide Claim | Actual Repository Implementation |
+| Topic | Generic Guide | Cloudzyro Implementation |
 | :--- | :--- | :--- |
-| **Backend Hostname** | Mentions `https://bouxre-api.cloudzyro.app` (transposed `u`/`x`). | Production site is `bourxe-api` (`https://bourxe-api.cloudzyro.app`, site ID `stf5d978b3bea505c3`). |
-| **Start Script** | Claims `"start": "bun run server.ts"`. | `package.backend.json` defines `"start": "bun run server"` and `"server": "bun server.ts"`. |
-| **Dependency Pruning** | Claims all UI libraries are removed from `package.json`. | `package.backend.json` strips `react`, `react-dom`, `vite`, `@vitejs/plugin-react`, `@sentry/react`, `@capacitor/haptics`, `vite-plugin-wasm`, and frontend scripts (`dev`, `build`, `preview`, `android:*`), while retaining shared packages (such as `zod`, `@supabase/supabase-js`, `lucide-react`, `@capacitor/core`). |
-| **`.env` Handling** | `.env` files must not be included in the archive. | The current packager excludes `.env*`, vault-runtime environment filenames, and symbolic links. `server.ts` reads `.env` only for exact `NODE_ENV=development`; it never loads `.vault-runtime.env`. |
-| **Default Port** | Dockerfile example sets `PORT=8080`. | `server.ts` binds to `Number(process.env.PORT) || 3000`. |
+| **Backend Hostname** | Uses a generic example only. | The repository's Cloudzyro URL is `https://bourxe-api.cloudzyro.app`. |
+| **Start Script** | Uses the backend manifest start command. | `package.backend.json` defines `"start": "bun run server"` and `"server": "bun server.ts"`. |
+| **Port** | The generic Docker example sets its own port. | Cloudzyro supplies `PORT`; `server.ts` defaults to `3000` when it is absent. |
 
 ---
 
@@ -89,13 +127,13 @@ bun scripts/build-cloudzyro-backend-zip.cjs
 ```
 
 What the script does:
-1. Clears and recreates `%TEMP%\cloudzyro-stage` (default `C:\Users\DELL\AppData\Local\Temp\cloudzyro-stage`).
-2. Copies `package.backend.json` to the stage root as `package.json`.
-3. Copies `server.ts` and `tsconfig.json` (if present) to the stage root.
-4. Recursively copies `api/`, `src/`, and `public/` into the stage directory.
-5. Skips every file or directory whose basename begins with `.env` (case-insensitively), every vault-runtime environment filename, and every symbolic link.
+1. Validates the repository root, required `api/`, `src/`, and `public/` directories, and required root files with filesystem metadata checks. It rejects symlinked roots and non-regular or symlinked explicit root files before creating or replacing staging.
+2. Clears and recreates `%TEMP%\cloudzyro-stage` (default `C:\Users\DELL\AppData\Local\Temp\cloudzyro-stage`).
+3. Copies `package.backend.json` to the stage root as `package.json`.
+4. Copies `server.ts` and regular `tsconfig.json` (if present) to the stage root.
+5. Recursively copies `api/`, `src/`, and `public/` into the stage directory. It skips basenames beginning with `.env` (case-insensitively), vault-runtime environment filenames, and symbolic links. It copies regular files only; unsupported entry types are excluded.
 6. Archives the stage directory using `tar -a -cf` into `%TEMP%\cloudzyro-server-only.zip`.
-7. Removes the staging directory after success or failure.
+7. Removes the staging directory after packaging success or a failure during staging/archive creation. Unsafe or missing inputs fail during preflight before staging is touched, so an existing stage is left unchanged.
 
 ### 4.2 Archive Structure and Exclusions
 
@@ -111,7 +149,9 @@ cloudzyro-server-only.zip
 └── public/               (Static public assets if present)
 ```
 
-Excluded from the archive: all basenames beginning with `.env` (case-insensitively), all filenames ending in `.vault-runtime.env`, symbolic links, `node_modules/`, `.git/`, `dist/`, `vite.config.js`, `index.html`, `bun.lock`, `android/`, and `supabase/`.
+Excluded from the archive: all basenames beginning with `.env` (case-insensitively), all filenames ending in `.vault-runtime.env`, recursive symbolic links, `node_modules/`, `.git/`, `dist/`, `vite.config.js`, `index.html`, `bun.lock`, `android/`, and `supabase/`. A symlinked selected root or explicit root file stops packaging with an error; it is not followed. Filename inspection cannot detect secret content embedded in an ordinary regular file under another name.
+
+To inspect the generated ZIP without displaying file contents, list its entries with `tar -tf` (for example, `tar -tf "$env:TEMP\cloudzyro-server-only.zip"` in PowerShell). Check names and archive metadata only. Do not print or extract environment files or credential contents. A filename listing can confirm exclusions by name; it cannot prove that a benign-named regular file contains no secret data.
 
 ### 4.3 Pre-Packaging Verification
 
@@ -177,6 +217,8 @@ bun test src/tests/ai-assistant/server.test.ts
 `OBSERVATION`: `initializeEnvironment()` in [`server.ts`](../../server.ts) loads the repository-root `.env` only when `NODE_ENV` is exactly `development`. A missing, empty, malformed, or differently cased value does not enable `.env` loading. Existing process variables remain authoritative, and matching outer quotes are removed from local `.env` values. `.vault-runtime.env` is never loaded.
 
 The local repository command `bun run start` invokes the root `server` script, which sets `NODE_ENV=development` through `cross-env` for Windows compatibility. The Cloudzyro archive uses [`package.backend.json`](../../package.backend.json): its production `server` command remains `bun server.ts` and does not set development mode. Production must not receive `NODE_ENV=development`. When `NODE_ENV` is missing or has any other value, the server does not load `.env`; runtime values must be supplied by the host.
+
+Configure the Bolu backend variables through Cloudzyro's platform environment settings: `SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. Do not copy values from a local `.env` file into the archive. The service-role key must remain compatible with existing `key_version` 1 encrypted provider records; do not rotate or replace it without an authorized compatibility plan. If production contains `key_version` 2 provider records, the matching `BOLU_ENCRYPTION_KEY` must also be available to the running service. The production distribution of key versions and the effective live environment are not established by this guide or by dashboard configuration alone.
 
 `UNKNOWN`: This repository guide does not verify Cloudzyro's live `NODE_ENV` value or runtime environment.
 

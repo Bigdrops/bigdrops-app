@@ -15,12 +15,46 @@ function isForbiddenEnvFile(name) {
   );
 }
 
+function assertRealDirectory(directoryPath, label) {
+  let stats;
+  try {
+    stats = fs.lstatSync(directoryPath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      throw new Error(`Required packaging directory is missing: ${label}`);
+    }
+    throw error;
+  }
+
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(`Unsafe packaging directory: ${label} must be a real directory, not a symlink`);
+  }
+}
+
+function assertRegularFile(filePath, label, required = true) {
+  let stats;
+  try {
+    stats = fs.lstatSync(filePath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT' && !required) return false;
+    if (error && error.code === 'ENOENT') {
+      throw new Error(`Required packaging file is missing: ${label}`);
+    }
+    throw error;
+  }
+
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error(`Unsafe packaging file: ${label} must be a regular file, not a symlink`);
+  }
+  return true;
+}
+
 /**
  * Recursively copies a directory into the staging folder while excluding
  * forbidden environment/secret files.
  */
 function copyDir(src, dest) {
-  if (!fs.existsSync(src)) return;
+  assertRealDirectory(src, src);
   fs.mkdirSync(dest, { recursive: true });
   const entries = fs.readdirSync(src, { withFileTypes: true });
   for (const entry of entries) {
@@ -50,6 +84,17 @@ function buildCloudzyroBackendZip(options = {}) {
     ((targetZip, sourceStage) => {
       execSync(`tar -a -cf "${targetZip}" -C "${sourceStage}" .`);
     });
+
+  // Validate every explicit input before touching the staging directory. This
+  // prevents symlinked roots or root files from redirecting copies outside the
+  // intended source tree, and avoids replacing a prior stage on invalid input.
+  assertRealDirectory(sourceRoot, 'source root');
+  assertRegularFile(path.join(sourceRoot, 'package.backend.json'), 'package.backend.json');
+  assertRegularFile(path.join(sourceRoot, 'server.ts'), 'server.ts');
+  assertRegularFile(path.join(sourceRoot, 'tsconfig.json'), 'tsconfig.json', false);
+  assertRealDirectory(path.join(sourceRoot, 'api'), 'api');
+  assertRealDirectory(path.join(sourceRoot, 'src'), 'src');
+  assertRealDirectory(path.join(sourceRoot, 'public'), 'public');
 
   try {
     if (fs.existsSync(stageDir)) {
