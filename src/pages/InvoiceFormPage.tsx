@@ -329,6 +329,7 @@ export default function InvoiceFormPage({ mode }: InvoiceFormPageProps) {
       state: {
         prefill: {
           ...clonedInvoice,
+          extraCharges,
           invoice_number: '',
           client_id: null,
           client_name: '',
@@ -344,7 +345,7 @@ export default function InvoiceFormPage({ mode }: InvoiceFormPageProps) {
         prefillItems: clonedItems,
       },
     })
-  }, [invoice, items, navigate])
+  }, [invoice, items, extraCharges, navigate])
 
   /* ── Derived values ── */
 

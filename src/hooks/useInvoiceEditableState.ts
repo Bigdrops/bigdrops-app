@@ -16,6 +16,10 @@ import {
   makeEmptyItem,
   makeExtraCharge,
   makeFieldEntry,
+  normalizeAdditionalFieldEntries,
+  normalizeExtraCharges,
+  normalizeFieldEntries,
+  parseCustomFields,
   normalizeQuantity,
   syncGroupsFromItems,
 } from '@/domain/invoice'
@@ -119,19 +123,54 @@ export function useInvoiceEditableState({
   useEffect(() => { groupsRef.current = groups }, [groups])
   useEffect(() => { setGroups((current) => syncGroupsFromItems(items, current)) }, [items, setGroups])
 
-  const [customFields, setCustomFields] = useState<InvoiceFieldEntry[]>([])
-  const [additionalFields, setAdditionalFields] = useState<InvoiceFieldEntry[]>([])
-  const [extraCharges, setExtraCharges] = useState<ExtraCharge[]>([])
-  const [chargeLabels, setChargeLabels] = useState<Record<string, string>>({
-    workmanship: 'Workmanship',
-    transportation: 'Transportation',
-    shipping: 'Shipping',
+  // Prefill custom_fields carries the full customer header / misc state.
+  // Parse it once so a duplicate carries every field, not just extra charges.
+  const parsedPrefillCustomFields = isCreate && prefill ? parseCustomFields(prefill.custom_fields) : {}
+
+  const [customFields, setCustomFields] = useState<InvoiceFieldEntry[]>(
+    isCreate && prefill ? normalizeFieldEntries(parsedPrefillCustomFields.header, 'value') : [],
+  )
+  const [additionalFields, setAdditionalFields] = useState<InvoiceFieldEntry[]>(
+    isCreate && prefill
+      ? normalizeAdditionalFieldEntries(parsedPrefillCustomFields.additionalFields, parsedPrefillCustomFields.bottom)
+      : [],
+  )
+  const [extraCharges, setExtraCharges] = useState<ExtraCharge[]>(() => {
+    if (!isCreate || !prefill) return []
+    // Duplicate prefill can carry extraCharges at the top level
+    // (InvoiceFormPage.handleDuplicateFromEditable) or nested inside
+    // custom_fields (duplicateInvoice lifecycle service). Read both so no
+    // extra charges are dropped whichever clone path is used.
+    const fromTopLevel = normalizeExtraCharges(prefill.extraCharges)
+    if (fromTopLevel.length > 0) return fromTopLevel
+    return normalizeExtraCharges(parsedPrefillCustomFields.extraCharges)
   })
-  const [notesTitle, setNotesTitle] = useState('Notes')
-  const [termsTitle, setTermsTitle] = useState('Terms and Conditions')
-  const [mergeQtyUnit, setMergeQtyUnit] = useState(true)
+  const [chargeLabels, setChargeLabels] = useState<Record<string, string>>(
+    isCreate && prefill && typeof parsedPrefillCustomFields.chargeLabels === 'object'
+      ? (parsedPrefillCustomFields.chargeLabels as Record<string, string>)
+      : {
+          workmanship: 'Workmanship',
+          transportation: 'Transportation',
+          shipping: 'Shipping',
+        },
+  )
+  const [notesTitle, setNotesTitle] = useState(
+    isCreate && prefill && typeof parsedPrefillCustomFields.notesTitle === 'string'
+      ? parsedPrefillCustomFields.notesTitle
+      : 'Notes',
+  )
+  const [termsTitle, setTermsTitle] = useState(
+    isCreate && prefill && typeof parsedPrefillCustomFields.termsTitle === 'string'
+      ? parsedPrefillCustomFields.termsTitle
+      : 'Terms and Conditions',
+  )
+  const [mergeQtyUnit, setMergeQtyUnit] = useState(
+    isCreate && prefill ? parsedPrefillCustomFields.mergeQtyUnit !== false : true,
+  )
+  const [attachments, setAttachments] = useState<InvoiceAttachment[]>(
+    isCreate && prefill ? (parsedPrefillCustomFields.attachments || []) : [],
+  )
   const [invoiceTitle, setInvoiceTitle] = useState(isCreate ? (prefill?.invoice_title || '') : '')
-  const [attachments, setAttachments] = useState<InvoiceAttachment[]>([])
   const [signatoryId, setSignatoryId] = useState<string | null>(null)
   const [pdfOutput, setPdfOutput] = useState<InvoicePdfOutput>(DEFAULT_INVOICE_PDF_OUTPUT)
   const [discountType, setDiscountType] = useState<DiscountType>('percent')
