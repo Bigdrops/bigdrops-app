@@ -27,6 +27,7 @@ If instructions conflict, preserve the higher-priority requirement and protected
 - UI and route-level presentation: `src/components/`, `src/pages/`, and related hooks/contexts.
 - Business rules: primarily `src/domain/` and `src/lib/`; preserve existing boundaries and the financial source of truth in `src/lib/Calculations.ts`.
 - Server API handlers: root `api/`; local Vite API integration is in `vite.config.js`.
+- Hosted backend runtime: `server.ts` runs as a persistent Bun service on Cloudzyro. [`docs/integrations/cloudzyro-deployment.md`](docs/integrations/cloudzyro-deployment.md) is the authoritative operational reference for that service. Bolu lives there: the `api/bolu-*` endpoints, AI provider configuration, AI usage ledger, and payment attachment relay all depend on it. Read that document before you change backend deployment, packaging, environment variables, CORS, Vercel-to-backend routing, or health verification. Its evidence labels are `OBSERVATION`, `REFERENCE`, and `UNKNOWN`; do not upgrade an `UNKNOWN` to a fact without live verification.
 - Supabase client and application integration: `src/supabase.ts`, `src/supabase/`, `supabase/functions/`, and `supabase/migrations/`.
 - Native Android project: `android/`, configured through `capacitor.config.ts`.
 - Tests: `src/tests/` and module-local test directories. Check the actual script scope before claiming the full suite ran.
@@ -94,6 +95,7 @@ Read only the relevant documents for the task:
 - [Modern Web Guidance Skill](.agents/skills/modern-web-guidance/SKILL.md) — first-class guidance; read before any HTML/CSS/DOM/client-side JS work. Its audit and known gaps: [Modern Web Guidance audit](docs/reports/agent-skills/2026-11-21-modern-web-guidance-audit.md).
 - [Approved Component Libraries](docs/templates/) — `bigdrops-free.md`, `kinetics.md`, `water-melon.md`: first-class read-only build material for components, motion, and composition; each stub locates its local prototype.
 - [Standards](docs/standard/) · [Skill Index](docs/PROJECTSKILLINDEX.md) · [Subagent Directory](docs/SUBAGENTS.md) · [Database Workflow](supabase/database-workflow.md).
+- [Integration Documents](docs/integrations/) — index at [docs/integrations/README.md](docs/integrations/README.md). [`cloudzyro-deployment.md`](docs/integrations/cloudzyro-deployment.md) is the authoritative operational reference for the Cloudzyro backend that hosts Bolu. Read it before you change backend deployment, packaging, environment variables, CORS, Vercel-to-backend routing, or health verification.
 
 Detailed files linked above are outside this concise entry point. If one conflicts with an approved decision here and cannot be corrected within the authorized scope, preserve the approved decision and report the unresolved conflict; do not silently edit out-of-scope files.
 
