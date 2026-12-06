@@ -180,6 +180,27 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
     return data as { id: string; proposal_payload: BoluProposal | null; updated_at: string }
   }, [])
 
+  /**
+   * Updates a proposal row only when its stored content hash still matches the
+   * version the action was based on. A zero-row update is a stale write.
+   */
+  const updateProposalRow = useCallback(
+    async (messageId: string, next: BoluProposal, expectedHash: string): Promise<boolean> => {
+      const { data, error } = await (supabase.from('bolu_messages') as any)
+        .update({ proposal_payload: next, updated_at: new Date().toISOString() })
+        .eq('id', messageId)
+        .eq('proposal_payload->>contentHash', expectedHash)
+        .select('id')
+      if (error || !Array.isArray(data) || data.length !== 1) {
+        setError('This proposal changed in another session. The latest version has been reloaded.')
+        void fetchMessages()
+        return false
+      }
+      return true
+    },
+    [fetchMessages],
+  )
+
   useEffect(() => {
     void fetchMessages()
   }, [fetchMessages])
@@ -604,13 +625,8 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       const updatedProposal: BoluProposal = clearProposalApprovals({ ...effectiveProposal, status: 'rejected' })
       try {
         if (effectiveMsgId) {
-          const { error: updateErr } = await (supabase.from('bolu_messages') as any)
-            .update({ proposal_payload: updatedProposal, updated_at: new Date().toISOString() })
-            .eq('id', effectiveMsgId)
-
-          if (updateErr) {
-            console.error('[useBoluThread] rejectGate1 update error:', updateErr)
-            throw new Error(updateErr.message)
+          if (!(await updateProposalRow(effectiveMsgId, updatedProposal, effectiveProposal.contentHash ?? ''))) {
+            return false
           }
         }
         setActiveProposal(null)
@@ -633,7 +649,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         return false
       }
     },
-    [activeProposal, activeProposalMessageId, messages],
+    [activeProposal, activeProposalMessageId, messages, updateProposalRow],
   )
 
   /**
@@ -666,10 +682,9 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
 
       try {
         if (effectiveMsgId) {
-          const { error: updateErr } = await (supabase.from('bolu_messages') as any)
-            .update({ proposal_payload: updatedProposal, updated_at: new Date().toISOString() })
-            .eq('id', effectiveMsgId)
-          if (updateErr) throw new Error(updateErr.message)
+          if (!(await updateProposalRow(effectiveMsgId, updatedProposal, effectiveProposal.contentHash ?? ''))) {
+            return false
+          }
         }
         setActiveProposal(updatedProposal)
         if (effectiveMsgId) setActiveProposalMessageId(effectiveMsgId)
@@ -688,7 +703,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         return false
       }
     },
-    [activeProposal, activeProposalMessageId, messages],
+    [activeProposal, activeProposalMessageId, messages, updateProposalRow],
   )
 
   const confirmGate2Save = useCallback(
@@ -925,9 +940,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       const cancelledProposal: BoluProposal = clearProposalApprovals({ ...effectiveProposal, status: 'cancelled' })
       try {
         if (effectiveMsgId) {
-          await (supabase.from('bolu_messages') as any)
-            .update({ proposal_payload: cancelledProposal, updated_at: new Date().toISOString() })
-            .eq('id', effectiveMsgId)
+          if (!(await updateProposalRow(effectiveMsgId, cancelledProposal, effectiveProposal.contentHash ?? ''))) return
         }
         setActiveProposal(null)
         setActiveProposalMessageId(null)
@@ -967,13 +980,9 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       const reopened: BoluProposal = clearProposalApprovals({ ...effectiveProposal, status: 'pending_approval' })
       try {
         if (effectiveMsgId) {
-          const { error: updateErr } = await (supabase.from('bolu_messages') as any)
-            .update({ proposal_payload: reopened, updated_at: new Date().toISOString() })
-            .eq('id', effectiveMsgId)
-          if (updateErr) throw new Error(updateErr.message)
-        }
-        setActiveProposal(reopened)
-        if (effectiveMsgId) {
+          if (!(await updateProposalRow(effectiveMsgId, reopened, effectiveProposal.contentHash ?? ''))) {
+            return false
+          }
           setActiveProposalMessageId(effectiveMsgId)
           clearApprovalTokens(effectiveMsgId)
         }
@@ -1043,10 +1052,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       const next = ensureProposalIntegrity(update(proposal))
       try {
         if (messageId) {
-          const { error: updateErr } = await (supabase.from('bolu_messages') as any)
-            .update({ proposal_payload: next, updated_at: new Date().toISOString() })
-            .eq('id', messageId)
-          if (updateErr) throw new Error(updateErr.message)
+          if (!(await updateProposalRow(messageId, next, proposal.contentHash ?? ''))) return null
         }
         setActiveProposal(next)
         if (messageId) setActiveProposalMessageId(messageId)

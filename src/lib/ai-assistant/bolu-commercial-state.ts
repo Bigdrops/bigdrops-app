@@ -12,6 +12,11 @@
 
 import { parseCommercialAmount } from './bolu-commercial-language'
 
+export const BOLU_STANDARD_VAT_RATE = 7.5
+/** PENDING CONFIRMATION: ₦1,000 or 1% of pre-discount payable, whichever is greater. */
+export const DISCOUNT_TIMING_MATERIALITY_NAIRA_FLOOR = 1000
+export const DISCOUNT_TIMING_MATERIALITY_RATE = 0.01
+
 export type BoluAmountRole =
   | 'unresolved'
   | 'all-inclusive-total'
@@ -331,8 +336,14 @@ function applyTaxStatement(
   turnId: string,
 ): boolean {
   const existing = state.taxInputs.find((entry) => entry.taxType === taxType)
-  const nextRate = update.rate !== undefined ? update.rate : existing?.rate ?? null
+  const rawRate = update.rate !== undefined ? update.rate : existing?.rate ?? null
   const nextApplicability = update.applicability ?? existing?.applicability ?? 'unknown'
+  // DECISION: VAT applies by default at the code's standard rate when the user
+  // says VAT applies without naming a rate. WHT still needs an explicit rate.
+  const nextRate =
+    taxType === 'vat' && nextApplicability === 'applies' && rawRate === null
+      ? BOLU_STANDARD_VAT_RATE
+      : rawRate
   const changed =
     !existing ||
     existing.rate !== nextRate ||
@@ -415,6 +426,8 @@ export function reconcileBoluDiscountTiming(input: {
   state: BoluCommercialState
   beforeTaxTotal: number
   afterTaxTotal: number
+  /** Payable before the discount, used for the 1% materiality floor. */
+  preDiscountPayable?: number
 }): BoluCommercialTurnResult {
   const state = cloneState(input.state)
   const hasDiscount = state.billableLines.some((line) => line.home === 'discount')
@@ -429,7 +442,14 @@ export function reconcileBoluDiscountTiming(input: {
     return { state, response: null, acted: true }
   }
 
-  const material = Math.abs(input.beforeTaxTotal - input.afterTaxTotal) >= 0.005
+  // DECISION (pending user confirmation): material when the payable difference
+  // is at least ₦1,000 or 1% of the pre-discount payable, whichever is greater.
+  const preDiscountPayable = input.preDiscountPayable ?? Math.max(input.beforeTaxTotal, input.afterTaxTotal)
+  const materialThreshold = Math.max(
+    DISCOUNT_TIMING_MATERIALITY_NAIRA_FLOOR,
+    preDiscountPayable * DISCOUNT_TIMING_MATERIALITY_RATE,
+  )
+  const material = Math.abs(input.beforeTaxTotal - input.afterTaxTotal) >= materialThreshold
   if (material) {
     upsertQuestion(state, {
       id: 'discount-timing',
@@ -625,18 +645,6 @@ export function interpretBoluCommercialTurn(input: {
     state.discountTiming = null
     state.discountTimingProvenance = null
     state.discountTimingSourceTurn = null
-  }
-
-  const vatInput = state.taxInputs.find((entry) => entry.taxType === 'vat')
-  if (vatInput?.applicability === 'applies' && vatInput.rate === null) {
-    vatInput.clarificationOutstanding = true
-    upsertQuestion(state, {
-      id: 'vat-rate',
-      field: 'tax:vat',
-      question: 'What VAT rate applies?',
-      material: true,
-      resolved: false,
-    })
   }
 
   const correctionSignal = /\b(actually|instead|change|make it|update)\b/i.test(text)
@@ -930,3 +938,61 @@ export function findDuplicateBillableAmounts(input: {
     .filter(([, set]) => set.size > 1)
     .map(([amount, set]) => ({ amount, homes: [...set] }))
 }
+
+export type BoluTaxState = 'unknown' | 'explicit-zero' | 'not-applicable' | 'confirmed-rate'
+
+/** Distinguishes unknown from explicit zero, explicit exemption and a confirmed rate. */
+export function describeBoluTaxState(
+  state: BoluCommercialState,
+  taxType: 'vat' | 'wht',
+): BoluTaxState {
+  const input = state.taxInputs.find((entry) => entry.taxType === taxType)
+  if (!input) return 'unknown'
+  if (input.applicability === 'does-not-apply') return 'not-applicable'
+  if (input.applicability === 'applies') {
+    if (input.rate === 0) return 'explicit-zero'
+    if (input.rate !== null) return 'confirmed-rate'
+  }
+  return 'unknown'
+}
+
+/** VAT rate plus whether it is the default or the user's own instruction. */
+export function describeBoluVatRate(state: BoluCommercialState): { rate: number; label: string } {
+  const input = state.taxInputs.find((entry) => entry.taxType === 'vat')
+  if (!input) return { rate: BOLU_STANDARD_VAT_RATE, label: 'standard rate' }
+  if (input.applicability === 'does-not-apply') return { rate: 0, label: 'not applicable' }
+  if (input.rate === 0) return { rate: 0, label: 'your rate (zero)' }
+  if (input.rate !== null) return { rate: input.rate, label: 'your rate' }
+  return { rate: BOLU_STANDARD_VAT_RATE, label: 'standard rate' }
+}
+
+/**
+ * User-facing discount treatment. A defaulted convention is never worded like
+ * a user instruction.
+ */
+export function describeBoluDiscountTiming(state: BoluCommercialState): string | null {
+  if (!state.billableLines.some((line) => line.home === 'discount')) return null
+  if (!state.discountTiming) return null
+  const base =
+    state.discountTiming === 'before_tax'
+      ? 'Discount applied before VAT.'
+      : 'Discount applied after VAT.'
+  return state.discountTimingProvenance
+    ? base
+    : `${base.slice(0, -1)} (default; not confirmed).`
+}
+
+/** Adds one focused question when VAT or WHT treatment is genuinely unknown. */
+export function askBoluTaxQuestion(state: BoluCommercialState): BoluCommercialState {
+  const next = cloneState(state)
+  upsertQuestion(next, {
+    id: 'tax-applicability',
+    field: 'tax:applicability',
+    question: 'Is VAT or WHT applicable to this document? If yes, give the rate(s). If not, say "no VAT" or "no WHT".',
+    material: true,
+    resolved: false,
+  })
+  refreshReadiness(next)
+  return next
+}
+

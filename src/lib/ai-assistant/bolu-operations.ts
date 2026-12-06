@@ -88,6 +88,7 @@ export type BoluProposalStatus =
   | 'persisted'             // Successfully written to database
   | 'rejected'              // Gate 1 rejected by user; state unchanged
   | 'cancelled'             // Gate 2 cancelled by user; persistence aborted
+  | 'suspended'             // Task paused; resumable after revalidation
   | 'failed'                // Persistence or validation failed
 
 export interface BoluInvoiceItemInput {
@@ -431,6 +432,8 @@ export interface BoluDocumentCreateProposal extends BoluOperationContract {
   commercialRecommendations?: BoluCommercialRecommendation[]
   /** Deterministic commercial role/suggestion state for this draft. */
   commercialState?: BoluCommercialState
+  /** True when two open tasks could match the request; Gate 1 must wait. */
+  taskOwnershipAmbiguous?: boolean
 }
 
 export type BoluInvoiceCreateProposal = BoluDocumentCreateProposal
@@ -2001,6 +2004,9 @@ export function approveBoluProposal<T extends BoluProposal>(proposal: T): T {
   // A material commercial ambiguity blocks Gate 1: the user must answer the
   // focused question before the draft can be approved.
   if ((proposal as { commercialState?: BoluCommercialState }).commercialState?.readyForProposal === false) {
+    return proposal
+  }
+  if ((proposal as { taskOwnershipAmbiguous?: boolean }).taskOwnershipAmbiguous) {
     return proposal
   }
 

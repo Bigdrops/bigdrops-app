@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { FileText, CheckCircle2, Clock, X, EyeOff, Check, FileCheck, Loader2 } from 'lucide-react'
 import type { BoluProposal } from '@/lib/ai-assistant/bolu-operations'
+import { describeBoluDiscountTiming, describeBoluVatRate } from '@/lib/ai-assistant/bolu-commercial-state'
 import type {
   BoluClientCreateInput,
   BoluClientCreationOutcome,
@@ -122,7 +123,16 @@ export function InvoicePanel({
   // A modify proposal carries only subtotal/vat/total; read the extras safely.
   const discount = (proposalTotals as { discount?: number } | undefined)?.discount ?? 0
   const wht = (proposalTotals as { wht?: number } | undefined)?.wht ?? 0
+  const discountTimingNote =
+    proposal?.operationType === 'create-document' && proposal.commercialState
+      ? describeBoluDiscountTiming(proposal.commercialState)
+      : null
   const vatPercent = isCreate ? (proposal?.payload.global_vat_percent ?? 7.5) : 7.5
+  const vatOwnership =
+    proposal?.operationType === 'create-document' && proposal.commercialState
+      ? describeBoluVatRate(proposal.commercialState)
+      : null
+  const displayedVatPercent = vatOwnership?.rate ?? vatPercent
   const advanceAction = isAdvance && proposal?.operationType === 'advance-invoice-config'
     ? proposal.intent === 'configure'
       ? 'Configure Advance Invoice'
@@ -392,9 +402,12 @@ export function InvoicePanel({
                     <span>-{formatNaira(discount)}</span>
                   </div>
                 ) : null}
+                {discount > 0 && discountTimingNote ? (
+                  <p className="pl-1 text-[11px] text-[var(--ac-muted)]">{discountTimingNote}</p>
+                ) : null}
                 {vat > 0 ? (
                   <div className="flex justify-between text-[var(--ac-muted)]">
-                    <span>VAT ({vatPercent}%)</span>
+                    <span>VAT ({displayedVatPercent}%){vatOwnership ? ` - ${vatOwnership.label}` : ''}</span>
                     <span>{formatNaira(vat)}</span>
                   </div>
                 ) : null}

@@ -26,6 +26,7 @@ import {
 } from './bolu-operations'
 import { buildCommercialSuggestions } from './bolu-commercial-language'
 import { ensureProposalIntegrity } from './bolu-proposal-integrity'
+import { classifyCreateTask } from './bolu-task-ownership'
 import {
   interpretBoluCommercialTurn,
   reconcileBoluDiscountTiming,
@@ -261,10 +262,15 @@ export async function interpretBoluProposal(
         : suppliedPayload
 
       const previous = input.previousProposal
+      const taskClassification = classifyCreateTask({
+        previous,
+        nextClientName: resolvedPayload.client_name,
+        userText: input.userText ?? '',
+      })
       const correctsExistingDraft =
+        taskClassification.intent === 'merge' &&
         previous?.operationType === 'create-document' &&
-        previous.documentFamily === documentFamily &&
-        (previous.status === 'pending_approval' || previous.status === 'approved_pending_save')
+        previous.documentFamily === documentFamily
 
       const proposal = correctsExistingDraft
         ? mergeDocumentCreateProposal(previous, resolvedPayload, resolution)
@@ -274,6 +280,16 @@ export async function interpretBoluProposal(
             documentFamily === 'quotation' ? 'QTN-DRAFT' : 'INV-DRAFT',
             resolution,
           )
+
+      if (taskClassification.intent === 'ambiguous' && taskClassification.question) {
+        proposal.clarification = {
+          id: 'task-ownership',
+          reason: 'More than one open task could match this request.',
+          questions: [{ id: 'task', prompt: taskClassification.question, options: [] }],
+        }
+        proposal.clarificationAnswers = undefined
+        proposal.taskOwnershipAmbiguous = true
+      }
 
       if (correctsExistingDraft) mergedFromMessageId = input.previousProposalMessageId ?? null
 
@@ -345,6 +361,7 @@ export async function interpretBoluProposal(
             state: commercial,
             beforeTaxTotal: before.totalPayable,
             afterTaxTotal: after.totalPayable,
+            preDiscountPayable: proposal.computedTotals.total + proposal.computedTotals.discount,
           }).state
         }
 

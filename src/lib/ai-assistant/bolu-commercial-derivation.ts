@@ -9,6 +9,7 @@
 
 import type { BoluInvoiceCreatePayload } from './bolu-operations'
 import {
+  BOLU_STANDARD_VAT_RATE,
   findDuplicateBillableAmounts,
   type BoluBillableLine,
   type BoluCommercialState,
@@ -94,19 +95,21 @@ export function deriveCommercialDocumentPayload(input: {
 
   const vatInput = commercialState.taxInputs.find((entry) => entry.taxType === 'vat')
   const whtInput = commercialState.taxInputs.find((entry) => entry.taxType === 'wht')
+  // DECISION: VAT defaults to the code's standard rate unless the user removes
+  // it; WHT applies only when the user asked for it. Model-supplied rates never
+  // decide either value.
+  const userVatRate = vatInput?.applicability === 'does-not-apply' ? 0 : vatInput?.rate
+  const effectiveVatRate = typeof userVatRate === 'number' ? userVatRate : BOLU_STANDARD_VAT_RATE
+  const effectiveWhtRate =
+    whtInput?.applicability === 'applies' && whtInput.rate !== null ? whtInput.rate : 0
   if (input.enforceTaxOwnership) {
-    const modelVat = Number(modelPayload.global_vat_percent) || 0
-    const modelWht = Number(modelPayload.wht) || 0
-    if (vatInput?.applicability === 'applies' && vatInput.rate === null) {
-      errors.push('VAT applies, but no VAT rate was established.')
+    const modelVat = Number(modelPayload.global_vat_percent)
+    const modelWht = Number(modelPayload.wht)
+    if (Number.isFinite(modelVat) && modelVat !== effectiveVatRate) {
+      warnings.push(`The draft proposed VAT ${modelVat}%, which was ignored in favour of ${effectiveVatRate}%.`)
     }
-    if (modelVat > 0 && vatInput?.applicability !== 'does-not-apply') {
-      if (!vatInput || vatInput.applicability !== 'applies' || vatInput.rate === null) {
-        errors.push(`The VAT rate ${modelVat}% is not established by you.`)
-      }
-    }
-    if (modelWht > 0 && (!whtInput || whtInput.rate === null)) {
-      errors.push(`The WHT value ${modelWht} is not established by you.`)
+    if (Number.isFinite(modelWht) && modelWht !== effectiveWhtRate) {
+      warnings.push(`The draft proposed WHT ${modelWht}, which was ignored in favour of ${effectiveWhtRate}.`)
     }
     if (discountLines.length > 0 && !commercialState.discountTiming) {
       errors.push('The discount timing (before or after VAT) is not established.')
@@ -160,9 +163,8 @@ export function deriveCommercialDocumentPayload(input: {
     shipping: fixedCharges.shipping || undefined,
     ...(input.enforceTaxOwnership
       ? {
-          global_vat_percent:
-            vatInput?.applicability === 'applies' && vatInput.rate !== null ? vatInput.rate : 0,
-          wht: whtInput?.applicability === 'applies' && whtInput.rate !== null ? whtInput.rate : 0,
+          global_vat_percent: effectiveVatRate,
+          wht: effectiveWhtRate,
           wht_type: whtInput?.rateType ?? 'percent',
         }
       : {}),

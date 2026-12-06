@@ -233,9 +233,11 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
           .eq('id', replaceAssistantId)
         if (updateError) {
           console.warn('[useBoluThread] Could not persist regenerated message status:', updateError.message)
+          state.setError('The assistant response could not be saved. Retry or refresh the conversation.')
         }
       } catch (err) {
         console.warn('[useBoluThread] Replaced message update failed:', err)
+        state.setError('The assistant response could not be saved. Retry or refresh the conversation.')
       }
     } else {
       try {
@@ -255,9 +257,12 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
           state.setMessages((prev) =>
             prev.map((m) => (m.id === tempAssistantId ? persistedMsg : m)),
           )
+        } else if (insertError) {
+          state.setError('The assistant response could not be saved. Retry or refresh the conversation.')
         }
       } catch (insertErr) {
         console.warn('[useBoluThread] Failed/stopped message row insertion skipped:', insertErr)
+        state.setError('The assistant response could not be saved. Retry or refresh the conversation.')
       }
     }
   }
@@ -390,6 +395,7 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
         .eq('id', mergedFromMessageId)
       if (clearError) {
         console.warn('[useBoluThread] Could not clear the superseded proposal:', clearError.message)
+        state.setError('The earlier proposal could not be cleared. Refresh before continuing.')
       }
     }
 
