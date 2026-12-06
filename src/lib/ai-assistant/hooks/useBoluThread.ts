@@ -10,10 +10,9 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { supabase } from '@/supabase'
 import { feedback } from '@/lib/feedback'
 import { EntityContext } from '@/lib/tenant/entityContext'
-import { createTenantClient, type TenantClient } from '@/lib/tenantClient'
+import { type TenantClient } from '@/lib/tenantClient'
 import { isGenericTitle, deriveConversationTitle } from '../bolu-titles'
 import {
-  approveBoluProposal,
   decideBoluCommercialRecommendation,
   isProposalStale,
   withClarificationAnswer,
@@ -22,7 +21,14 @@ import {
   type BoluDocumentCreateProposal,
   type BoluProposal,
 } from '../bolu-operations'
-import { persistInvoiceCreation, persistInvoiceModification, persistQuotationModification, persistAdvanceInvoiceConfig, type BoluOperationExecutionResult } from '../bolu-document-service'
+import {
+  clearProposalApprovals,
+  ensureProposalIntegrity,
+  hasValidGate1Approval,
+  proposalContentMatches,
+  recordGate2Confirmation,
+} from '../bolu-proposal-integrity'
+import type { BoluOperationExecutionResult } from '../bolu-document-service'
 import { gateTwoExecutionMessage } from '../bolu-gate2-result'
 import { markBoluTurnsSuperseded, resolveBoluFacts, runBoluGeneration } from '../bolu-generation'
 import { editBoluUserMessage, regenerateBoluResponse, type BoluThreadActionContext } from '../bolu-thread-actions'
@@ -35,7 +41,6 @@ import {
   type BoluClientSearchResult,
   type BoluFactResult,
   type BoluReadAuthorization,
-  type BoluWriteAuthorization,
 } from '../bolu-data'
 import { buildBoluPageContext, type BoluPageContext } from '../bolu-context'
 import {
@@ -45,6 +50,53 @@ import {
 } from './types'
 
 export type { ClerkState, ProductionBoluMessage, UseBoluThreadOptions, UseBoluThreadReturn }
+
+/**
+ * Gate 1 tokens are held client-side but are signed server-side. Storing them
+ * in sessionStorage survives a reload without making them forgeable.
+ */
+const APPROVAL_TOKEN_PREFIX = 'bolu-gate1-token'
+const approvalTokenMemory = new Map<string, string>()
+
+function approvalTokenKey(messageId: string, proposal: BoluProposal): string {
+  return `${APPROVAL_TOKEN_PREFIX}:${messageId}:${proposal.proposalVersion ?? 0}:${proposal.contentHash ?? ''}`
+}
+
+function storeApprovalToken(messageId: string, proposal: BoluProposal, token: string): void {
+  const key = approvalTokenKey(messageId, proposal)
+  approvalTokenMemory.set(key, token)
+  try {
+    window.sessionStorage.setItem(key, token)
+  } catch {
+    // The in-memory copy keeps this session usable; Gate 2 fails closed after reload.
+  }
+}
+
+function readApprovalToken(messageId: string, proposal: BoluProposal): string | null {
+  const key = approvalTokenKey(messageId, proposal)
+  try {
+    const stored = window.sessionStorage.getItem(key)
+    if (stored) return stored
+  } catch {
+    // Fall through to memory.
+  }
+  return approvalTokenMemory.get(key) ?? null
+}
+
+function clearApprovalTokens(messageId: string): void {
+  const prefix = `${APPROVAL_TOKEN_PREFIX}:${messageId}:`
+  for (const key of [...approvalTokenMemory.keys()]) {
+    if (key.startsWith(prefix)) approvalTokenMemory.delete(key)
+  }
+  try {
+    for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+      const key = window.sessionStorage.key(i)
+      if (key?.startsWith(prefix)) window.sessionStorage.removeItem(key)
+    }
+  } catch {
+    // Nothing to clear.
+  }
+}
 
 export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadReturn {
   const entityCtx = useContext(EntityContext)
@@ -69,7 +121,6 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
     [options.pageContext],
   )
   const canRead: BoluReadAuthorization = useMemo(() => options.canRead ?? (() => true), [options.canRead])
-  const canWrite: BoluWriteAuthorization = useMemo(() => options.canWrite ?? (() => true), [options.canWrite])
   const conversationId = options.conversationId
 
   const fetchMessages = useCallback(async () => {
@@ -115,6 +166,19 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       setError(err instanceof Error ? err.message : 'Failed to load conversation messages.')
     }
   }, [conversationId])
+
+  /**
+   * Reads the durable proposal row so a gate action can prove it still targets
+   * the content the user is acting on. RLS scopes this to the signed-in user.
+   */
+  const readProposalRow = useCallback(async (messageId: string) => {
+    const { data, error } = await (supabase.from('bolu_messages') as any)
+      .select('id, proposal_payload, updated_at')
+      .eq('id', messageId)
+      .maybeSingle()
+    if (error || !data) return null
+    return data as { id: string; proposal_payload: BoluProposal | null; updated_at: string }
+  }, [])
 
   useEffect(() => {
     void fetchMessages()
@@ -443,33 +507,71 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         feedback.info('This proposal is no longer awaiting review.')
         return false
       }
-
-      // Gate 1 approval applies only the exact wording the user accepted.
-      const updatedProposal: BoluProposal = approveBoluProposal(effectiveProposal)
+      if (!effectiveMsgId) {
+        const msg = 'This proposal has no durable message record. Ask Bolu to prepare it again.'
+        setError(msg)
+        feedback.error('Approval failed', { description: msg })
+        return false
+      }
+      if (!resolvedTenantId) {
+        setError('No active business entity selected.')
+        return false
+      }
 
       try {
-        if (effectiveMsgId) {
-          // Await the mutation so errors trigger the catch block
-          const { error: updateErr } = await (supabase.from('bolu_messages') as any)
-            .update({ proposal_payload: updatedProposal, updated_at: new Date().toISOString() })
-            .eq('id', effectiveMsgId)
-
-          if (updateErr) {
-            console.error('[useBoluThread] approveGate1 update error:', updateErr)
-            throw new Error(updateErr.message)
-          }
+        const currentRow = await readProposalRow(effectiveMsgId)
+        if (!currentRow || !proposalContentMatches(currentRow.proposal_payload, effectiveProposal)) {
+          const msg = 'This proposal changed in another session. Review the latest version before approving.'
+          setError(msg)
+          feedback.warning('Proposal changed', { description: msg })
+          return false
         }
 
-        setActiveProposal(updatedProposal)
-        if (effectiveMsgId) setActiveProposalMessageId(effectiveMsgId)
+        const { data: sessionData } = await supabase.auth.getSession()
+        const accessToken = sessionData?.session?.access_token
+        if (!accessToken) {
+          setError('Sign in again to approve this proposal.')
+          return false
+        }
 
-        // Robustly update the message list using either ID or opId
+        const apiBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
+        const resp = await fetch(`${apiBase}/api/bolu-approve`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            proposalMessageId: effectiveMsgId,
+            tenantId: resolvedTenantId,
+            entityId: resolvedEntityId,
+          }),
+        })
+
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => null)
+          const msg = errData?.error || `Approval failed with HTTP ${resp.status}`
+          setError(msg)
+          feedback.error('Approval failed', { description: msg })
+          return false
+        }
+
+        const data = await resp.json().catch(() => null)
+        const approvedProposal = data?.proposal as BoluProposal | undefined
+        const token = typeof data?.token === 'string' ? data.token : ''
+        if (!approvedProposal || !token || !hasValidGate1Approval(approvedProposal)) {
+          const msg = 'The server did not return a valid approval. Please try again.'
+          setError(msg)
+          feedback.error('Approval failed', { description: msg })
+          return false
+        }
+
+        storeApprovalToken(effectiveMsgId, approvedProposal, token)
+        setActiveProposal(approvedProposal)
+        setActiveProposalMessageId(effectiveMsgId)
         setMessages((prev) =>
-          prev.map((m) =>
-            (effectiveMsgId ? m.id === effectiveMsgId : m.proposal?.opId === effectiveProposal.opId)
-              ? { ...m, proposal: updatedProposal }
-              : m,
-          ),
+          prev.map((m) => (m.id === effectiveMsgId ? { ...m, proposal: approvedProposal } : m)),
         )
         // Gate 2 still needs the composer. `listening` is a transient clerk
         // state, not a lock, and using it here disabled chat during review.
@@ -485,7 +587,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         return false
       }
     },
-    [activeProposal, activeProposalMessageId, messages],
+    [activeProposal, activeProposalMessageId, messages, readProposalRow, resolvedTenantId, resolvedEntityId],
   )
 
   const rejectGate1 = useCallback(
@@ -499,7 +601,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         return false
       }
 
-      const updatedProposal: BoluProposal = { ...effectiveProposal, status: 'rejected' }
+      const updatedProposal: BoluProposal = clearProposalApprovals({ ...effectiveProposal, status: 'rejected' })
       try {
         if (effectiveMsgId) {
           const { error: updateErr } = await (supabase.from('bolu_messages') as any)
@@ -513,6 +615,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         }
         setActiveProposal(null)
         setActiveProposalMessageId(null)
+        if (effectiveMsgId) clearApprovalTokens(effectiveMsgId)
         setMessages((prev) =>
           prev.map((m) =>
             (effectiveMsgId ? m.id === effectiveMsgId : m.proposal?.opId === effectiveProposal.opId)
@@ -600,31 +703,73 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       if (opId && effectiveProposal.opId !== opId) {
         return { success: false, error: 'Operation ID mismatch.' }
       }
+      if (!hasValidGate1Approval(effectiveProposal)) {
+        return {
+          success: false,
+          error: 'Gate 1 approval is missing or does not match this proposal version. Review it again.',
+        }
+      }
 
-      const savingProposal: BoluProposal = { ...effectiveProposal, status: 'saving' }
-      setActiveProposal(savingProposal)
+      // Bind this explicit save confirmation to the exact approved version.
+      const confirmedProposal = recordGate2Confirmation(effectiveProposal)
+      if (!confirmedProposal) {
+        return {
+          success: false,
+          error: 'Gate 2 confirmation could not be bound to this proposal version.',
+        }
+      }
+
+      // The durable row must still be the proposal the user confirmed. Writing
+      // the Gate 2 record before any document write is what /api/bolu-save reads.
+      if (!effectiveMsgId) {
+        return { success: false, error: 'No durable proposal record was found for this save.' }
+      }
+      const currentRow = await readProposalRow(effectiveMsgId)
+      if (!currentRow || !proposalContentMatches(currentRow.proposal_payload, effectiveProposal)) {
+        return {
+          success: false,
+          error: 'This proposal changed in another session. Review the latest version before saving.',
+        }
+      }
+      const { data: confirmedRows, error: confirmErr } = await (supabase.from('bolu_messages') as any)
+        .update({ proposal_payload: confirmedProposal, updated_at: new Date().toISOString() })
+        .eq('id', effectiveMsgId)
+        .eq('updated_at', currentRow.updated_at)
+        .select('id')
+      if (confirmErr) {
+        return { success: false, error: confirmErr.message }
+      }
+      if (!Array.isArray(confirmedRows) || confirmedRows.length !== 1) {
+        return {
+          success: false,
+          error: 'This proposal changed in another session. Review the latest version before saving.',
+        }
+      }
+
+      setActiveProposal(confirmedProposal)
       setMessages((prev) =>
         prev.map((m) =>
-          (effectiveMsgId ? m.id === effectiveMsgId : m.proposal?.opId === effectiveProposal.opId)
-            ? { ...m, proposal: savingProposal }
+          (effectiveMsgId ? m.id === effectiveMsgId : m.proposal?.opId === confirmedProposal.opId)
+            ? { ...m, proposal: confirmedProposal }
             : m,
         ),
       )
       setClerkState('thinking')
 
-      let result: BoluOperationExecutionResult | null = null
+      let result: BoluOperationExecutionResult
 
-      // The authenticated user is the audit actor for either persistence path.
       const { data: sessionData } = await supabase.auth.getSession()
-      const auditActor = sessionData?.session?.user
-        ? {
-            id: sessionData.session.user.id,
-            label: sessionData.session.user.email ?? 'user',
-          }
-        : null
+      const accessToken = sessionData?.session?.access_token
+      if (!accessToken) {
+        return { success: false, error: 'Sign in again to save this document.' }
+      }
+      const approvalToken = readApprovalToken(effectiveMsgId, confirmedProposal)
+      if (!approvalToken) {
+        return { success: false, error: 'Approval token missing. Approve the proposal again before saving.' }
+      }
 
       const advanceProposal =
-        effectiveProposal.operationType === 'advance-invoice-config' ? effectiveProposal : null
+        confirmedProposal.operationType === 'advance-invoice-config' ? confirmedProposal : null
       const advanceInvoice = advanceProposal ? { intent: advanceProposal.intent } : null
 
       /** Persists the assistant execution message carrying verbatim warnings, when any exist. */
@@ -646,96 +791,54 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         return row ? mapRowToMessage(row as RawMessageRow) : null
       }
 
-      // Attempt server-side Gate 2 save endpoint when VITE_API_URL is configured.
-      // Advance Invoice configuration is not implemented by the server endpoint in
-      // this stage; it persists through the authenticated tenant executor below.
-      const apiUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
-      if (apiUrl && !advanceProposal) {
-        try {
-          const token = sessionData?.session?.access_token
-          if (token) {
-            const resp = await fetch(`${apiUrl}/api/bolu-save`, {
-              method: 'POST',
-              credentials: 'include',
-              headers: {
-                Authorization: `Bearer ${token}`,
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify({
-                proposal: savingProposal,
-                tenantId: resolvedTenantId,
-                entityId: resolvedEntityId,
-                conversationId,
-                proposalMessageId: effectiveMsgId,
-              }),
-            })
-            if (resp.ok) {
-              const data = await resp.json()
-              result = {
-                success: true,
-                documentId: data.documentId,
-                documentNumber: data.documentNumber,
-                warnings: data.warnings,
-              }
-            } else if (resp.status === 404) {
-              // Server endpoint unmounted: primary operation unequivocally did not run.
-              // Local persistence fallback is safe.
-              result = null
-            } else {
-              const errData = await resp.json().catch(() => null)
-              if (errData?.code === 'server_config_missing') {
-                // Server configuration aborted before opening database transaction.
-                // Local authenticated tenant persistence fallback is safe.
-                console.warn('[useBoluThread] Server configuration missing; falling back to authenticated client persistence.')
-                result = null
-              } else {
-                // Transaction rejected, failed, or uncertain. Never issue a duplicate write.
-                result = {
-                  success: false,
-                  error: errData?.error || `Server save failed with HTTP ${resp.status}`,
-                }
-              }
-            }
+      // Gate 2 must be verified by the server against the signed Gate 1 token.
+      // There is no unsigned local fallback: it would bypass the approval.
+      const apiBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
+      let persistedByServer: BoluProposal | null = null
+      try {
+        const resp = await fetch(`${apiBase}/api/bolu-save`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            proposal: confirmedProposal,
+            tenantId: resolvedTenantId,
+            entityId: resolvedEntityId,
+            proposalMessageId: effectiveMsgId,
+            approvalToken,
+          }),
+        })
+        if (resp.ok) {
+          const data = await resp.json()
+          persistedByServer = (data.persistedProposal as BoluProposal | undefined) ?? null
+          result = {
+            success: true,
+            documentId: data.documentId,
+            documentNumber: data.documentNumber,
+            warnings: data.warnings,
           }
-        } catch (fetchErr) {
-          console.warn('[useBoluThread] Backend /api/bolu-save request interrupted:', fetchErr)
-          // Uncertain commit status: do not issue an unverified second write that could create duplicates.
+        } else {
+          const errData = await resp.json().catch(() => null)
           result = {
             success: false,
-            error: 'Connection interrupted while saving. Please refresh your document list to check status before retrying.',
+            error: errData?.error || `Server save failed with HTTP ${resp.status}`,
           }
         }
-      }
-
-      // Local persistence fallback (direct Supabase client)
-      if (!result) {
-        let effectiveTenantClient = resolvedTenantClient
-        if ((!effectiveTenantClient || !effectiveTenantClient.isReady) && entityCtx?.schemaName) {
-          effectiveTenantClient = createTenantClient(supabase, entityCtx.schemaName)
-        }
-        if (!effectiveTenantClient || !effectiveTenantClient.isReady) {
-          result = { success: false, error: 'Tenant client is not ready.' }
-        } else {
-          try {
-            if (advanceProposal) {
-              const saving = savingProposal as typeof advanceProposal
-              result = await persistAdvanceInvoiceConfig(effectiveTenantClient, saving, canWrite, canRead, auditActor)
-            } else if (effectiveProposal.operationType === 'create-document') {
-              result = await persistInvoiceCreation(effectiveTenantClient, savingProposal as any, canWrite, canRead, resolvedEntityId, auditActor)
-            } else if (effectiveProposal.documentFamily === 'quotation') {
-              result = await persistQuotationModification(effectiveTenantClient, savingProposal as any, canWrite, canRead, resolvedEntityId, auditActor)
-            } else {
-              result = await persistInvoiceModification(effectiveTenantClient, savingProposal as any, canWrite, canRead, resolvedEntityId, auditActor)
-            }
-          } catch (err) {
-            result = { success: false, error: err instanceof Error ? err.message : 'Database write failed.' }
-          }
+      } catch (fetchErr) {
+        console.warn('[useBoluThread] Backend /api/bolu-save request interrupted:', fetchErr)
+        // Uncertain commit status: do not issue an unverified second write that could create duplicates.
+        result = {
+          success: false,
+          error: 'Connection interrupted while saving. Please refresh your document list to check status before retrying.',
         }
       }
 
       if (result.success) {
-        const persistedProposal: BoluProposal = {
-          ...effectiveProposal,
+        const persistedProposal: BoluProposal = persistedByServer ?? {
+          ...confirmedProposal,
           status: 'persisted',
           persistedId: result.documentNumber || result.documentId,
         }
@@ -773,6 +876,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
 
         setActiveProposal(null)
         setActiveProposalMessageId(null)
+        if (effectiveMsgId) clearApprovalTokens(effectiveMsgId)
         setClerkState('success')
         setTimeout(() => setClerkState('idle'), 2500)
         if (advanceInvoice) {
@@ -787,7 +891,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         return result
       }
 
-      const revertedProposal: BoluProposal = { ...effectiveProposal, status: 'approved_pending_save' }
+      const revertedProposal: BoluProposal = { ...confirmedProposal, status: 'approved_pending_save' }
       setActiveProposal(revertedProposal)
       setMessages((prev) =>
         prev.map((m) =>
@@ -808,7 +912,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       feedback.error('Save failed', { description: result.error || 'Failed to save document.' })
       return result
     },
-    [activeProposal, activeProposalMessageId, messages, resolvedTenantClient, entityCtx?.schemaName, resolvedEntityId, resolvedTenantId, conversationId, canWrite, canRead],
+    [activeProposal, activeProposalMessageId, messages, resolvedEntityId, resolvedTenantId, conversationId, readProposalRow],
   )
 
   const cancelGate2Save = useCallback(
@@ -818,7 +922,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       const effectiveMsgId = targetMsg?.id ?? activeProposalMessageId
 
       if (!effectiveProposal) return
-      const cancelledProposal: BoluProposal = { ...effectiveProposal, status: 'cancelled' }
+      const cancelledProposal: BoluProposal = clearProposalApprovals({ ...effectiveProposal, status: 'cancelled' })
       try {
         if (effectiveMsgId) {
           await (supabase.from('bolu_messages') as any)
@@ -827,6 +931,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         }
         setActiveProposal(null)
         setActiveProposalMessageId(null)
+        if (effectiveMsgId) clearApprovalTokens(effectiveMsgId)
         setMessages((prev) =>
           prev.map((m) =>
             (effectiveMsgId ? m.id === effectiveMsgId : m.proposal?.opId === effectiveProposal.opId)
@@ -859,7 +964,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
 
       if (!effectiveProposal || effectiveProposal.status !== 'approved_pending_save') return false
 
-      const reopened: BoluProposal = { ...effectiveProposal, status: 'pending_approval' }
+      const reopened: BoluProposal = clearProposalApprovals({ ...effectiveProposal, status: 'pending_approval' })
       try {
         if (effectiveMsgId) {
           const { error: updateErr } = await (supabase.from('bolu_messages') as any)
@@ -868,7 +973,10 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
           if (updateErr) throw new Error(updateErr.message)
         }
         setActiveProposal(reopened)
-        if (effectiveMsgId) setActiveProposalMessageId(effectiveMsgId)
+        if (effectiveMsgId) {
+          setActiveProposalMessageId(effectiveMsgId)
+          clearApprovalTokens(effectiveMsgId)
+        }
         setMessages((prev) =>
           prev.map((m) =>
             (effectiveMsgId ? m.id === effectiveMsgId : m.proposal?.opId === effectiveProposal.opId)
@@ -932,7 +1040,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         })
         return null
       }
-      const next = update(proposal)
+      const next = ensureProposalIntegrity(update(proposal))
       try {
         if (messageId) {
           const { error: updateErr } = await (supabase.from('bolu_messages') as any)

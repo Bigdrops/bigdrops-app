@@ -20,10 +20,18 @@ import {
   buildInvoiceModifyProposal,
   buildBoluAdvanceConfigProposal,
   clarificationForClientResolution,
+  computeAuthoritativeTotals,
   type BoluProposal,
   type BoluClientResolution,
 } from './bolu-operations'
 import { buildCommercialSuggestions } from './bolu-commercial-language'
+import { ensureProposalIntegrity } from './bolu-proposal-integrity'
+import {
+  interpretBoluCommercialTurn,
+  reconcileBoluDiscountTiming,
+  reconcileBoluSuppliedTotal,
+} from './bolu-commercial-state'
+import { deriveCommercialDocumentPayload } from './bolu-commercial-derivation'
 import type { TenantClient } from '@/lib/tenantClient'
 import {
   readBoluClient,
@@ -92,6 +100,13 @@ export interface InterpretBoluProposalInput {
   canRead?: BoluReadAuthorization
   previousProposal?: BoluProposal | null
   previousProposalMessageId?: string | null
+  /** The user's own wording for this turn, used for commercial-role state. */
+  userText?: string
+  /**
+   * Live-chat paths set this so every model financial value must be backed by
+   * the commercial state, even when the state has no billable line yet.
+   */
+  enforceCommercialState?: boolean
 }
 
 export interface InterpretBoluProposalResult {
@@ -222,7 +237,7 @@ export async function interpretBoluProposal(
     }
     return {
       hasOperation: true,
-      proposal: parsedProposal,
+      proposal: parsedProposal ? ensureProposalIntegrity(parsedProposal) : null,
       finalText,
       mergedFromMessageId: null,
     }
@@ -285,13 +300,150 @@ export async function interpretBoluProposal(
         }
       }
 
+      if (input.userText) {
+        const previousCommercial =
+          previous && previous.operationType === 'create-document'
+            ? previous.commercialState
+            : undefined
+        let commercial = interpretBoluCommercialTurn({
+          state: previousCommercial ?? null,
+          text: input.userText,
+          turnId: `turn-${Date.now()}`,
+        }).state
+
+        const allIn = [...commercial.suppliedAmounts]
+          .reverse()
+          .find((entry) => entry.interpretedRole === 'all-inclusive-total')
+        if (allIn) {
+          const preTax =
+            proposal.computedTotals.subtotal +
+            proposal.computedTotals.extraChargesTotal -
+            proposal.computedTotals.discount
+          commercial = reconcileBoluSuppliedTotal({
+            state: commercial,
+            calculatedTotal: proposal.computedTotals.total,
+            preTaxTotal: preTax,
+            vatApplicable: proposal.computedTotals.vat > 0,
+            discountApplicable: proposal.computedTotals.discount > 0,
+          }).state
+        }
+
+        if (input.enforceCommercialState && commercial.discountTiming === null && commercial.billableLines.some((line) => line.home === 'discount')) {
+          const before = computeAuthoritativeTotals(proposal.payload.items, {
+            globalVatPercent: proposal.payload.global_vat_percent ?? 0,
+            discountType: proposal.payload.discount_type ?? 'fixed',
+            discountTiming: 'before_tax',
+            discountValue: proposal.payload.discount ?? 0,
+          })
+          const after = computeAuthoritativeTotals(proposal.payload.items, {
+            globalVatPercent: proposal.payload.global_vat_percent ?? 0,
+            discountType: proposal.payload.discount_type ?? 'fixed',
+            discountTiming: 'after_tax',
+            discountValue: proposal.payload.discount ?? 0,
+          })
+          commercial = reconcileBoluDiscountTiming({
+            state: commercial,
+            beforeTaxTotal: before.totalPayable,
+            afterTaxTotal: after.totalPayable,
+          }).state
+        }
+
+        // Billable content comes only from the commercial state. A model value
+        // the state does not hold blocks the proposal instead of being dropped.
+        // The legacy in-memory runtime does not opt in (Stage 5 owns it).
+        if (commercial.billableLines.length > 0 || input.enforceCommercialState) {
+          const derivation = deriveCommercialDocumentPayload({
+            modelPayload: proposal.payload,
+            commercialState: commercial,
+            enforceTaxOwnership: input.enforceCommercialState === true,
+          })
+          if (derivation.ok) {
+            proposal.payload = derivation.payload
+            const totals = computeAuthoritativeTotals(derivation.payload.items, {
+              globalVatPercent: derivation.payload.global_vat_percent ?? 7.5,
+              discountType: derivation.payload.discount_type ?? 'percent',
+              discountTiming: derivation.payload.discount_timing ?? 'before_tax',
+              discountValue: derivation.payload.discount ?? 0,
+              whtType: derivation.payload.wht_type ?? 'percent',
+              whtValue: derivation.payload.wht ?? 0,
+              extraCharges: derivation.payload.extra_charges ?? [],
+              fixedCharges: {
+                workmanship: derivation.payload.workmanship,
+                transportation: derivation.payload.transportation,
+                shipping: derivation.payload.shipping,
+              },
+            })
+            proposal.computedTotals = {
+              subtotal: totals.subtotal,
+              vat: totals.vat,
+              total: totals.totalPayable,
+              wht: totals.wht,
+              discount: totals.discount,
+              extraChargesTotal: totals.extraChargesTotal,
+              items: totals.items,
+            }
+          } else {
+            const question = {
+              id: 'commercial-discrepancy',
+              field: 'commercialDiscrepancy',
+              question: `I found a mismatch between your wording and the draft: ${'errors' in derivation ? derivation.errors.join(' ') : ''} Keep it in one place and I will prepare it again.`,
+              material: true,
+              resolved: false,
+            }
+            commercial = {
+              ...commercial,
+              questions: [...commercial.questions, question],
+              clarification: question,
+              readyForProposal: false,
+            }
+          }
+        }
+
+        proposal.commercialState = commercial
+
+        if (!commercial.readyForProposal) {
+          const hasDiscrepancy = commercial.questions.some(
+            (question) => question.field === 'commercialDiscrepancy' && !question.resolved,
+          )
+          // A basis question keeps the authorized lines; a role or discrepancy
+          // question must not leak a billable amount.
+          if (commercial.billableLines.length === 0 || hasDiscrepancy) {
+            proposal.payload = { ...proposal.payload, items: [] }
+            const zero = computeAuthoritativeTotals([])
+            proposal.computedTotals = {
+              subtotal: zero.subtotal,
+              vat: zero.vat,
+              total: zero.totalPayable,
+              wht: zero.wht,
+              discount: zero.discount,
+              extraChargesTotal: zero.extraChargesTotal,
+              items: zero.items,
+            }
+          }
+          if (commercial.clarification) {
+            proposal.clarificationAnswers = undefined
+            proposal.clarification = {
+              id: commercial.clarification.id,
+              reason: 'One detail is needed before I can prepare this document.',
+              questions: [
+                {
+                  id: commercial.clarification.field,
+                  prompt: commercial.clarification.question,
+                  options: [],
+                },
+              ],
+            }
+          }
+        }
+      }
+
       parsedProposal = proposal
     } else {
       finalText = `${finalText}\n\nI attempted to prepare the ${documentFamily} creation proposal, but required details were invalid or missing:\n- ${validation.errors.join('\n- ')}`
     }
     return {
       hasOperation: true,
-      proposal: parsedProposal,
+      proposal: parsedProposal ? ensureProposalIntegrity(parsedProposal) : null,
       finalText,
       mergedFromMessageId,
     }
@@ -396,7 +548,7 @@ export async function interpretBoluProposal(
     }
     return {
       hasOperation: true,
-      proposal: parsedProposal,
+      proposal: parsedProposal ? ensureProposalIntegrity(parsedProposal) : null,
       finalText,
       mergedFromMessageId: null,
     }

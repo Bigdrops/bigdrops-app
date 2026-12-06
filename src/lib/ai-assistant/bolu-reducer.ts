@@ -6,6 +6,7 @@ import { getBoluSuggestions, getBoluWelcome, type BoluPageContext } from './bolu
 import { getAvailableBoluCapabilities } from './bolu-capabilities'
 import { readBoluContextFacts, type BoluRecord } from './bolu-data'
 import { approveBoluProposal, type BoluProposal } from './bolu-operations'
+import { recordGate2Confirmation } from './bolu-proposal-integrity'
 import type { BoluOperationExecutionResult } from './bolu-document-service'
 
 export type BoluMessage = {
@@ -214,8 +215,16 @@ export function boluConversationReducer(state: BoluRuntimeState, action: BoluRun
     }
     case 'GATE2_START_SAVE': {
       if (!state.activeProposal) return state
+      const confirmed = recordGate2Confirmation(state.activeProposal)
+      if (!confirmed) {
+        return {
+          ...state,
+          error: 'Gate 1 approval is missing or does not match this proposal version. Review it again.',
+        }
+      }
       return {
         ...state,
+        activeProposal: confirmed,
         status: 'saving',
         error: null,
       }

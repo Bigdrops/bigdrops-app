@@ -24,6 +24,8 @@ import {
   fingerprintItems,
   normalizeFieldEntry,
 } from './bolu-document-ops'
+import { ensureProposalIntegrity, recordGate1Approval } from './bolu-proposal-integrity'
+import { findDuplicateBillableAmounts, type BoluCommercialState } from './bolu-commercial-state'
 import {
   applyPresentationPatch,
   fingerprintPresentation,
@@ -345,6 +347,14 @@ export interface BoluInvoiceModifyPayload {
   resolvedBankAccount?: { id: string; label: string } | null
 }
 
+export interface BoluGateRecord {
+  /** The proposal version this approval was given for. */
+  proposalVersion: number
+  /** The content hash of that exact version. */
+  contentHash: string
+  recordedAt: string
+}
+
 export interface BoluOperationContract {
   opId: string
   operationType: BoluOperationType
@@ -361,6 +371,21 @@ export interface BoluOperationContract {
   status: BoluProposalStatus
   createdAt: string
   expiresAt: string // Stale detection timestamp (15 minutes)
+  /**
+   * Immutable version of the proposal content. Any material change issues a
+   * new version and invalidates prior approvals.
+   */
+  proposalVersion?: number
+  /** Deterministic hash of the content for the version above. */
+  contentHash?: string
+  /** Gate 1 approval, bound to one version and hash. */
+  gate1Approval?: BoluGateRecord | null
+  /** Gate 2 confirmation, bound to the same version and hash as Gate 1. */
+  gate2Confirmation?: BoluGateRecord | null
+  /** Id of the server-issued Gate 1 token currently valid for this version. */
+  approvalTokenId?: string | null
+  /** Server-issued token ids already consumed by a save (replay rejection). */
+  consumedApprovalTokenIds?: string[]
 }
 
 /**
@@ -404,6 +429,8 @@ export interface BoluDocumentCreateProposal extends BoluOperationContract {
    * a line, and only when Gate 1 is approved.
    */
   commercialRecommendations?: BoluCommercialRecommendation[]
+  /** Deterministic commercial role/suggestion state for this draft. */
+  commercialState?: BoluCommercialState
 }
 
 export type BoluInvoiceCreateProposal = BoluDocumentCreateProposal
@@ -1201,6 +1228,23 @@ export function validateInvoiceCreateInput(raw: unknown): {
     errors.push(...itemsResult.errors)
   }
 
+  // One amount, one billable home. A price repeated as an item and as a fixed
+  // charge (or an extra charge) would be added twice by the document engine.
+  const duplicateAmounts = findDuplicateBillableAmounts({
+    itemAmounts: (itemsResult.data ?? []).map(
+      (item) => (Number(item.quantity) || 0) * (Number(item.unit_price) || 0),
+    ),
+    extraChargeAmounts: (validatedExtraCharges ?? []).map((charge) => Number(charge.value) || 0),
+    fixedChargeAmounts: [payload.workmanship, payload.transportation, payload.shipping].filter(
+      (value): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0,
+    ),
+  })
+  for (const duplicate of duplicateAmounts) {
+    errors.push(
+      `The amount ₦${duplicate.amount.toLocaleString('en-US')} is billed more than once (${duplicate.homes.join(', ')}). Keep it in one place.`,
+    )
+  }
+
   const issueDate = typeof payload.issue_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.issue_date)
     ? payload.issue_date
     : new Date().toISOString().split('T')[0]
@@ -1802,7 +1846,7 @@ export function buildInvoiceCreateProposal(
   const now = new Date()
   const expiresAt = new Date(now.getTime() + 15 * 60 * 1000).toISOString()
 
-  return {
+  return ensureProposalIntegrity({
     opId: generateOperationId(),
     operationType: 'create-document',
     documentFamily,
@@ -1829,7 +1873,7 @@ export function buildInvoiceCreateProposal(
       items: totals.items,
     },
     clientResolution: resolution,
-  }
+  })
 }
 
 /**
@@ -1908,14 +1952,19 @@ export function mergeDocumentCreateProposal(
     resolution ?? previous.clientResolution,
   )
 
-  return {
+  return ensureProposalIntegrity({
     ...rebuilt,
-    // The operation identity survives a correction.
+    // The operation identity survives a correction; the version does not.
     opId: previous.opId,
     createdAt: previous.createdAt,
     status: 'pending_approval',
     suggestions: undefined,
-  }
+    // Seeded from the previous version so the helper issues version + 1.
+    proposalVersion: previous.proposalVersion ?? 1,
+    contentHash: previous.contentHash,
+    gate1Approval: null,
+    gate2Confirmation: null,
+  })
 }
 
 /**
@@ -1936,7 +1985,7 @@ export function decideBoluCommercialRecommendation<T extends BoluProposal>(
   if (!recommendations || recommendations.length === 0) return proposal
   const next = decideCommercialRecommendation(recommendations, recommendationId, decision)
   if (!next) return proposal
-  return { ...proposal, commercialRecommendations: next }
+  return ensureProposalIntegrity({ ...proposal, commercialRecommendations: next })
 }
 
 /**
@@ -1949,17 +1998,22 @@ export function decideBoluCommercialRecommendation<T extends BoluProposal>(
  */
 export function approveBoluProposal<T extends BoluProposal>(proposal: T): T {
   if (proposal.status !== 'pending_approval') return proposal
+  // A material commercial ambiguity blocks Gate 1: the user must answer the
+  // focused question before the draft can be approved.
+  if ((proposal as { commercialState?: BoluCommercialState }).commercialState?.readyForProposal === false) {
+    return proposal
+  }
 
   if (proposal.operationType === 'create-document') {
     const createProp = proposal as unknown as BoluDocumentCreateProposal
     const recommendations = createProp.commercialRecommendations ?? []
     const result = applyApprovedCommercialRecommendations(createProp.payload.items, recommendations)
-    return {
+    return recordGate1Approval(ensureProposalIntegrity({
       ...createProp,
       status: 'approved_pending_save',
       payload: { ...createProp.payload, items: result.items },
       commercialRecommendations: result.recommendations,
-    } as unknown as T
+    } as unknown as T))
   }
 
   if (proposal.operationType === 'modify-document' && (proposal as any).itemsChange) {
@@ -1969,15 +2023,18 @@ export function approveBoluProposal<T extends BoluProposal>(proposal: T): T {
       modifyProp.itemsChange!.newItems,
       recommendations,
     )
-    return {
+    return recordGate1Approval(ensureProposalIntegrity({
       ...modifyProp,
       status: 'approved_pending_save',
       itemsChange: { ...modifyProp.itemsChange!, newItems: result.items },
       commercialRecommendations: result.recommendations,
-    } as unknown as T
+    } as unknown as T))
   }
 
-  return { ...proposal, status: 'approved_pending_save' }
+  return recordGate1Approval(ensureProposalIntegrity({
+    ...proposal,
+    status: 'approved_pending_save',
+  }))
 }
 
 /**
@@ -2043,7 +2100,7 @@ export function withProposalClient(
     (question) => question.id !== 'client',
   )
   // Preserve the operational identity and lifecycle fields of the pending proposal.
-  return {
+  return ensureProposalIntegrity({
     ...rebuilt,
     opId: proposal.opId,
     createdAt: proposal.createdAt,
@@ -2056,7 +2113,7 @@ export function withProposalClient(
     clarification: remainingQuestions.length > 0 && proposal.clarification
       ? { ...proposal.clarification, questions: remainingQuestions }
       : undefined,
-  }
+  })
 }
 
 /**
@@ -2068,11 +2125,11 @@ export function withClientResolution(
   proposal: BoluDocumentCreateProposal,
   resolution: BoluClientResolution,
 ): BoluDocumentCreateProposal {
-  return {
+  return ensureProposalIntegrity({
     ...proposal,
     clientResolution: resolution,
     clarification: clarificationForClientResolution(resolution) ?? proposal.clarification,
-  }
+  })
 }
 
 /**
@@ -2090,20 +2147,20 @@ export function withClarificationAnswer(
     return proposal
   }
   const remaining = clarification.questions.filter((question) => question.id !== questionId)
-  return {
+  return ensureProposalIntegrity({
     ...proposal,
     clarificationAnswers: { ...(proposal.clarificationAnswers ?? {}), [questionId]: answerLabel },
     clarification: remaining.length > 0
       ? { ...clarification, questions: remaining }
       : undefined,
-  }
+  })
 }
 
 /** Removes a resolved question from a proposal's clarification card. */
 export function withoutClarification(
   proposal: BoluDocumentCreateProposal,
 ): BoluDocumentCreateProposal {
-  return { ...proposal, clarification: undefined }
+  return ensureProposalIntegrity({ ...proposal, clarification: undefined })
 }
 
 interface ModifySnapshotRow {
@@ -2491,7 +2548,7 @@ export function buildInvoiceModifyProposal(params: {
     }
   }
 
-  return {
+  return ensureProposalIntegrity({
     opId: generateOperationId(),
     operationType: 'modify-document',
     documentFamily,
@@ -2522,7 +2579,7 @@ export function buildInvoiceModifyProposal(params: {
     calculationInputsChange,
     computedTotals,
     chargesSnapshot: { ...effectiveCharges },
-  }
+  })
 }
 
 /**
@@ -2800,7 +2857,7 @@ export function buildBoluAdvanceConfigProposal(params: {
     contractValue = derived.contract_value
   }
 
-  return {
+  return ensureProposalIntegrity({
     opId: generateOperationId(),
     operationType: 'advance-invoice-config',
     documentFamily: 'invoice',
@@ -2825,7 +2882,7 @@ export function buildBoluAdvanceConfigProposal(params: {
       amount,
       contractValue,
     },
-  }
+  })
 }
 
 /**

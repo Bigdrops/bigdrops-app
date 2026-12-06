@@ -211,6 +211,7 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
           tenantClient: dependencies.tenantClient,
           canRead: dependencies.canRead,
           previousProposal: state.activeProposal,
+          userText: clean,
         })
 
         if (interpretation.hasOperation) {
@@ -302,27 +303,29 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
 
       const proposal = state.activeProposal
       dispatch({ type: 'GATE2_START_SAVE', opId })
+      if (!state || state.status !== 'saving' || !state.activeProposal) return
+      const confirmedProposal = state.activeProposal
 
       let execResult: BoluOperationExecutionResult
-      if (proposal.operationType === 'create-document') {
+      if (confirmedProposal.operationType === 'create-document') {
         execResult = await persistInvoiceCreation(
           dependencies.tenantClient,
-          proposal,
+          confirmedProposal,
           dependencies.canWrite,
           dependencies.canRead,
           dependencies.entityId,
         )
-      } else if (proposal.operationType === 'advance-invoice-config') {
+      } else if (confirmedProposal.operationType === 'advance-invoice-config') {
         execResult = await persistAdvanceInvoiceConfig(
           dependencies.tenantClient,
-          proposal,
+          confirmedProposal,
           dependencies.canWrite,
           dependencies.canRead,
         )
-      } else if (proposal.documentFamily === 'quotation') {
+      } else if (confirmedProposal.documentFamily === 'quotation') {
         execResult = await persistQuotationModification(
           dependencies.tenantClient,
-          proposal,
+          confirmedProposal,
           dependencies.canWrite,
           dependencies.canRead,
           dependencies.entityId,
@@ -330,7 +333,7 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
       } else {
         execResult = await persistInvoiceModification(
           dependencies.tenantClient,
-          proposal,
+          confirmedProposal,
           dependencies.canWrite,
           dependencies.canRead,
           dependencies.entityId,
@@ -338,7 +341,7 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
       }
 
       if (execResult.success) {
-        dispatch({ type: 'GATE2_SAVE_SUCCESS', result: execResult, operationType: proposal.operationType })
+        dispatch({ type: 'GATE2_SAVE_SUCCESS', result: execResult, operationType: confirmedProposal.operationType })
       } else {
         dispatch({ type: 'GATE2_SAVE_FAILURE', error: execResult.error || 'Failed to save document' })
       }

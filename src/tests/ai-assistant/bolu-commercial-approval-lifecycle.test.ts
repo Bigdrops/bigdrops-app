@@ -326,7 +326,11 @@ test('Gate 1 approval applies accepted wording in the reducer and the live hook'
 
   assert.match(reducer, /approveBoluProposal\(state\.activeProposal\)/)
   assert.doesNotMatch(reducer, /status: 'approved_pending_save',\s*\n\s*\}/)
-  assert.match(hook, /approveBoluProposal\(effectiveProposal\)/)
+  // The live hook now delegates Gate 1 to the signing endpoint; the reducer
+  // above remains the legacy in-memory path.
+  assert.match(hook, /\/api\/bolu-approve/)
+  assert.match(hook, /hasValidGate1Approval\(approvedProposal\)/)
+  assert.doesNotMatch(hook, /approveBoluProposal\(effectiveProposal\)/)
   assert.match(hook, /decideBoluCommercialRecommendation\(/)
 })
 

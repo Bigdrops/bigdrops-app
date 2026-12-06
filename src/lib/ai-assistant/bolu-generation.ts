@@ -318,6 +318,8 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
       canRead: options.canRead,
       previousProposal: options.previousProposal,
       previousProposalMessageId: options.previousProposalMessageId,
+      userText: options.userText,
+      enforceCommercialState: true,
     })
     finalText = interpretation.finalText
     const parsedProposal = interpretation.proposal

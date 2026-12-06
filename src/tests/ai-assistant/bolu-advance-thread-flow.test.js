@@ -608,18 +608,23 @@ await test('w7. MessageWarnings renders every warning verbatim; empty input rend
 
 /* ---------- Stage 2 wiring: structural assertions ---------- */
 
-await test('s1. useBoluThread routes advance-invoice-config through persistAdvanceInvoiceConfig and attaches warnings', () => {
+await test('s1. useBoluThread sends advance-invoice-config through the verified Gate 2 endpoint and attaches warnings', () => {
   const hook = readSource('src/lib/ai-assistant/hooks/useBoluThread.ts')
-  assert.match(hook, /persistAdvanceInvoiceConfig/)
+  // The server now verifies the Gate 1 token for every proposal family; the
+  // hook no longer persists advance configuration directly.
+  assert.doesNotMatch(hook, /persistAdvanceInvoiceConfig/)
+  assert.match(hook, /\/api\/bolu-save/)
+  assert.match(hook, /approvalToken/)
   assert.match(hook, /advance-invoice-config/)
   assert.match(hook, /persistExecutionMessage/)
   assert.match(hook, /metadata: \{ warnings:/)
   assert.match(hook, /gateTwoExecutionMessage/)
 })
 
-await test('s2. server-side Gate 2 endpoint is bypassed client-side for advance-invoice-config', () => {
+await test('s2. the server-side Gate 2 endpoint is used for advance-invoice-config too', () => {
   const hook = readSource('src/lib/ai-assistant/hooks/useBoluThread.ts')
-  assert.match(hook, /apiUrl && !advanceProposal/)
+  assert.doesNotMatch(hook, /apiUrl && !advanceProposal/)
+  assert.match(hook, /\/api\/bolu-save/)
 })
 
 await test('s3. advance envelope is advertised and wired in runtime, server prompt and executor', () => {

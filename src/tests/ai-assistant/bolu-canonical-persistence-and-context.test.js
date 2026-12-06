@@ -351,8 +351,12 @@ test('Gate 2 cannot save an unapproved or stale proposal', () => {
   const save = readSource('api/bolu-save.ts')
 
   assert.match(hook, /effectiveProposal\.status !== 'approved_pending_save'/)
+  assert.match(hook, /hasValidGate1Approval\(effectiveProposal\)/)
   assert.match(service, /isProposalStale\(proposal\)/)
-  assert.match(save, /proposal\.status !== 'approved_pending_save'/)
+  // The save route must verify durable Gate 1/Gate 2 records, not the body status.
+  assert.match(save, /verifyGateApprovals\(/)
+  assert.match(save, /proposalMessageId/)
+  assert.doesNotMatch(save, /proposal\.status !== 'approved_pending_save'/)
 })
 
 // ─────────────────────────────────────────────────────────────────────────────

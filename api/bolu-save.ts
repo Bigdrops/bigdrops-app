@@ -18,6 +18,14 @@ import {
   type BoluOperationExecutionResult,
 } from '../src/lib/ai-assistant/bolu-document-service.js'
 import type { BoluProposal, BoluAdvanceConfigProposal } from '../src/lib/ai-assistant/bolu-operations.js'
+import {
+  verifyGateApprovals,
+  withConsumedApprovalToken,
+} from '../src/lib/ai-assistant/bolu-proposal-integrity.js'
+import {
+  BOLU_APPROVAL_GATE,
+  verifyApprovalToken,
+} from '../src/lib/ai-assistant/bolu-approval-token.js'
 
 const TENANT_SCHEMA_PATTERN = /^entity_[a-z0-9-]+_[a-z0-9-]+$/i
 
@@ -73,15 +81,78 @@ function getAdminClient(): SupabaseClient | null {
   })
 }
 
-export async function POST(request: Request): Promise<Response> {
+/**
+ * Injectable boundary so the save handler's approval checks can be exercised
+ * without a live Supabase project. Production uses the defaults below.
+ */
+export interface BoluSaveDependencies {
+  resolveUser: (request: Request) => Promise<ResolvedAuth | null>
+  getAdminClient: () => SupabaseClient | null
+  getUserClient: (token: string) => SupabaseClient | null
+  createTenantClient: typeof createTenantClient
+  /** Test seam for the document write; production uses the real dispatcher. */
+  persistProposal?: (input: {
+    tenantClient: any
+    proposal: BoluProposal
+    targetEntityId: string
+    auditActor: { id: string; label: string }
+  }) => Promise<BoluOperationExecutionResult>
+}
+
+function approvalSecret(): string | null {
+  const secret = process.env.BOLU_APPROVAL_SECRET
+  return typeof secret === 'string' && secret.length > 0 ? secret : null
+}
+
+async function defaultPersistProposal(input: {
+  tenantClient: any
+  proposal: BoluProposal
+  targetEntityId: string
+  auditActor: { id: string; label: string }
+}): Promise<BoluOperationExecutionResult> {
+  const { tenantClient, proposal, targetEntityId, auditActor } = input
+  const canWrite = () => true
+  const canRead = () => true
+  if (proposal.operationType === 'create-document') {
+    return persistInvoiceCreation(tenantClient, proposal, canWrite, canRead, targetEntityId, auditActor)
+  }
+  if (proposal.operationType === 'modify-document' && proposal.documentFamily === 'quotation') {
+    return persistQuotationModification(tenantClient, proposal, canWrite, canRead, targetEntityId, auditActor)
+  }
+  if (proposal.operationType === 'modify-document') {
+    return persistInvoiceModification(tenantClient, proposal, canWrite, canRead, targetEntityId, auditActor)
+  }
+  if (proposal.operationType === 'advance-invoice-config') {
+    return persistAdvanceInvoiceConfig(
+      tenantClient,
+      proposal as BoluAdvanceConfigProposal,
+      canWrite,
+      canRead,
+      auditActor,
+    )
+  }
+  return { success: false, error: 'Unsupported operation type.' }
+}
+
+const defaultBoluSaveDependencies: BoluSaveDependencies = {
+  resolveUser,
+  getAdminClient,
+  getUserClient,
+  createTenantClient,
+}
+
+export async function handleBoluSave(
+  request: Request,
+  deps: BoluSaveDependencies = defaultBoluSaveDependencies,
+): Promise<Response> {
   try {
-    const authResult = await resolveUser(request)
+    const authResult = await deps.resolveUser(request)
     if (!authResult || !authResult.user || !authResult.token) {
       return jsonResponse({ error: 'Unauthorized. Sign in to save documents.', code: 'unauthorized' }, 401)
     }
     const { user, token } = authResult
 
-    const adminClient = getAdminClient()
+    const adminClient = deps.getAdminClient()
     if (!adminClient) {
       return jsonResponse(
         { error: 'Server configuration error: missing Supabase admin client.', code: 'server_config_missing' },
@@ -89,7 +160,7 @@ export async function POST(request: Request): Promise<Response> {
       )
     }
 
-    const userClient = getUserClient(token)
+    const userClient = deps.getUserClient(token)
     if (!userClient) {
       return jsonResponse(
         { error: 'Server configuration error: missing Supabase user client.', code: 'server_config_missing' },
@@ -104,25 +175,88 @@ export async function POST(request: Request): Promise<Response> {
       return jsonResponse({ error: 'Invalid JSON request body.', code: 'bad_request' }, 400)
     }
 
-    const { proposal, tenantId, entityId, conversationId, proposalMessageId } = body || {}
+    const { proposal, tenantId, entityId, proposalMessageId, approvalToken } = body || {}
 
     if (!proposal || !proposal.opId) {
       return jsonResponse({ error: 'A valid proposal object is required.', code: 'missing_proposal' }, 400)
     }
 
-    if (proposal.status !== 'approved_pending_save' && proposal.status !== 'saving') {
+    const targetEntityId = entityId || tenantId
+    if (!targetEntityId) {
+      return jsonResponse({ error: 'Tenant or entity ID is required.', code: 'missing_tenant' }, 400)
+    }
+
+    const secret = approvalSecret()
+    if (!secret) {
       return jsonResponse(
-        {
-          error: 'Proposal is not approved for Gate 2 save. Current status: ' + proposal.status,
-          code: 'gate_not_approved',
-        },
+        { error: 'Approval signing is not configured on the server.', code: 'approval_secret_missing' },
+        500,
+      )
+    }
+
+    if (typeof proposalMessageId !== 'string' || !proposalMessageId) {
+      return jsonResponse(
+        { error: 'A durable proposal message is required for Gate 2.', code: 'approval_record_missing' },
         400,
       )
     }
 
-    const targetEntityId = entityId || tenantId
-    if (!targetEntityId) {
-      return jsonResponse({ error: 'Tenant or entity ID is required.', code: 'missing_tenant' }, 400)
+    // Durable approval record: the stored message row, not the request body's
+    // status, is the source of Gate 1/Gate 2 state.
+    const { data: storedRow, error: storedError } = await adminClient
+      .from('bolu_messages')
+      .select('id, tenant_id, proposal_payload')
+      .eq('id', proposalMessageId)
+      .eq('tenant_id', targetEntityId)
+      .maybeSingle()
+
+    if (storedError) {
+      return jsonResponse(
+        { error: `Could not read the proposal record: ${storedError.message}`, code: 'approval_record_unreadable' },
+        500,
+      )
+    }
+    if (!storedRow) {
+      return jsonResponse(
+        { error: 'No durable proposal record was found for this save.', code: 'approval_record_missing' },
+        403,
+      )
+    }
+
+    const gateVerification = verifyGateApprovals(
+      (storedRow as any).proposal_payload as BoluProposal | null,
+      proposal as BoluProposal,
+    )
+    if ('error' in gateVerification) {
+      return jsonResponse({ error: gateVerification.error, code: gateVerification.code }, 403)
+    }
+    let approvedProposal = gateVerification.proposal
+
+    const tokenVerification = await verifyApprovalToken(approvalToken, secret, {
+      proposalId: proposalMessageId,
+      proposalVersion: approvedProposal.proposalVersion!,
+      contentHash: approvedProposal.contentHash!,
+      userId: user.id,
+      gate: BOLU_APPROVAL_GATE,
+    })
+    if ('error' in tokenVerification) {
+      return jsonResponse({ error: tokenVerification.error, code: tokenVerification.code }, 403)
+    }
+    const tokenId = tokenVerification.payload.jti
+    if (approvedProposal.approvalTokenId !== tokenId) {
+      return jsonResponse(
+        {
+          error: 'This approval token has been superseded. Approve the current proposal again.',
+          code: 'approval_token_superseded',
+        },
+        403,
+      )
+    }
+    if ((approvedProposal.consumedApprovalTokenIds ?? []).includes(tokenId)) {
+      return jsonResponse(
+        { error: 'This approval token has already been used.', code: 'approval_token_replayed' },
+        403,
+      )
     }
 
     // Resolve tenant schema name via canonical public._prov_get_schema_name RPC
@@ -157,9 +291,9 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     // Pre-flight authorization check: verify user permission for target entity
-    const isAdvance = proposal.operationType === 'advance-invoice-config'
-    const resource = proposal.documentFamily === 'quotation' ? 'quotation' : 'invoice'
-    const action = (proposal.operationType === 'modify-document' || isAdvance) ? 'edit' : 'create'
+    const isAdvance = approvedProposal.operationType === 'advance-invoice-config'
+    const resource = approvedProposal.documentFamily === 'quotation' ? 'quotation' : 'invoice'
+    const action = (approvedProposal.operationType === 'modify-document' || isAdvance) ? 'edit' : 'create'
 
     try {
       const { data: hasPermission, error: permErr } = await adminClient.rpc('has_entity_permission', {
@@ -185,39 +319,38 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     // Use userClient for tenant transactions so auth.uid() is populated in database RPCs
-    const tenantClient = createTenantClient(userClient, schemaName)
-
-    const canWrite = () => true
-    const canRead = () => true
+    const tenantClient = deps.createTenantClient(userClient, schemaName)
 
     // The authenticated user is the responsible actor for the audit trail. The
     // user id comes from the verified token, never from the request body.
     const auditActor = { id: user.id, label: user.email ?? 'user' }
 
+    // Consume the token only after authorization has passed. The updated_at
+    // predicate makes one token usable by exactly one save.
+    const consumedProposal = withConsumedApprovalToken(approvedProposal, tokenId)
+    const { data: consumedRows, error: consumeError } = await adminClient
+      .from('bolu_messages')
+      .update({ proposal_payload: consumedProposal, updated_at: new Date().toISOString() })
+      .eq('id', proposalMessageId)
+      .eq('tenant_id', targetEntityId)
+      .eq('updated_at', (storedRow as any).updated_at)
+      .select('id')
+
+    if (consumeError) {
+      return jsonResponse({ error: consumeError.message, code: 'approval_consume_failed' }, 500)
+    }
+    if (!Array.isArray(consumedRows) || consumedRows.length !== 1) {
+      return jsonResponse(
+        { error: 'This approval was already used or the proposal changed.', code: 'approval_token_replayed' },
+        409,
+      )
+    }
+    approvedProposal = consumedProposal
+
     let result: BoluOperationExecutionResult
     try {
-      if (proposal.operationType === 'create-document') {
-        result = await persistInvoiceCreation(
-          tenantClient, proposal, canWrite, canRead, targetEntityId, auditActor,
-        )
-      } else if (proposal.operationType === 'modify-document' && proposal.documentFamily === 'quotation') {
-        result = await persistQuotationModification(
-          tenantClient, proposal, canWrite, canRead, targetEntityId, auditActor,
-        )
-      } else if (proposal.operationType === 'modify-document') {
-        result = await persistInvoiceModification(
-          tenantClient, proposal, canWrite, canRead, targetEntityId, auditActor,
-        )
-      } else if (proposal.operationType === 'advance-invoice-config') {
-        result = await persistAdvanceInvoiceConfig(
-          tenantClient, proposal as BoluAdvanceConfigProposal, canWrite, canRead, auditActor,
-        )
-      } else {
-        return jsonResponse(
-          { error: `Unsupported operation type: ${proposal.operationType}`, code: 'unsupported_operation' },
-          400,
-        )
-      }
+      const persist = deps.persistProposal ?? defaultPersistProposal
+      result = await persist({ tenantClient, proposal: approvedProposal, targetEntityId, auditActor })
     } catch (dbErr: any) {
       console.error('[bolu-save] Database persistence exception:', dbErr)
       const isForbidden =
@@ -252,7 +385,7 @@ export async function POST(request: Request): Promise<Response> {
     // The confirmation message itself is written by the client thread once, so
     // the server must not insert a second copy.
     const persistedProposal: BoluProposal = {
-      ...proposal,
+      ...approvedProposal,
       status: 'persisted',
       persistedId: result.documentNumber || result.documentId,
     }
@@ -292,4 +425,9 @@ export async function POST(request: Request): Promise<Response> {
       500,
     )
   }
+}
+
+/** Production entry point. */
+export async function POST(request: Request): Promise<Response> {
+  return handleBoluSave(request)
 }
