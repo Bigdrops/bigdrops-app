@@ -93,4 +93,14 @@ export const DESIGN_LAB_PREVIEWS: DesignLabPreview[] = [
     icon: Cpu,
     capabilities: ['3 approaches', '5 themes', 'Light/Dark', '6 viewports', 'Mock data'],
   },
+  {
+    id: 'sidebar-lab',
+    name: 'Sidebar Design Lab',
+    eyebrow: 'Navigation',
+    description:
+      'Isolated evaluation of a rail-and-panel sidebar inspired by Panelo ResourceSidebar, against production navigation.',
+    route: '/design-lab/sidebar-lab',
+    icon: PanelsTopLeft,
+    capabilities: ['Rail + panel', 'Collapsible groups', 'Mobile sheet', '4 viewports', 'Mock data'],
+  },
 ]

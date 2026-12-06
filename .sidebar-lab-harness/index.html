@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sidebar Lab harness</title>
+    <style>
+      /* Minimal token bridge standing in for the app shell, so the prototype
+         renders against real values without booting Supabase or the router. */
+      :root {
+        --background: 210 40% 98%;
+        --foreground: 222 47% 11%;
+        --card: 210 20% 99%;
+        --muted: 210 32% 95.5%;
+        --muted-foreground: 215 16% 47%;
+        --border: 214 30% 88%;
+        --primary: 225 75% 48%;
+        --ring: 225 75% 48%;
+        --bd-app-bg: 210 40% 98%;
+        --bd-surface: 0 0% 100%;
+        --bd-surface-muted: 210 32% 95.5%;
+        --bd-text: 222 47% 11%;
+        --bd-text-muted: 215 16% 47%;
+        --bd-border-strong: 214 30% 88%;
+        --bd-radius-sm: 6px;
+        --bd-radius-md: 8px;
+        --bd-radius-lg: 12px;
+        --bd-nav-active-bg: 210 32% 93%;
+        --bd-nav-active-text: 222 47% 11%;
+        --bd-nav-active-icon: 225 75% 48%;
+        --bd-nav-hover-bg: 210 32% 95.5%;
+        --bd-focus-ring: 225 75% 48%;
+        --bd-overlay-scrim: 222 47% 11% / 0.4;
+        --bd-feedback-success-bg: 142 46% 93%;
+        --bd-feedback-success-text: 147 51% 24%;
+        --bd-feedback-success-border: 145 39% 78%;
+        --bd-feedback-error-bg: 8 72% 95%;
+        --bd-feedback-error-text: 8 55% 32%;
+        --bd-feedback-error-border: 8 47% 82%;
+        --bd-feedback-info-bg: 194 62% 94%;
+        --bd-feedback-info-text: 196 56% 29%;
+        --bd-feedback-info-border: 194 45% 82%;
+      }
+      html, body, #root { height: 100%; margin: 0; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./harness-main.tsx"></script>
+  </body>
+</html>
