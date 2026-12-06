@@ -173,7 +173,9 @@ export function AssistantThread({
                   onClick={() => onSend(sug)}
                 >
                   <Sparkles className="size-3.5 shrink-0 text-[var(--ac-accent)]" aria-hidden="true" />
-                  <span className="truncate">{sug}</span>
+                  {/* Phone: wrap to two lines so starters stay readable.
+                      sm and up: single-line ellipsis inside the chip rail. */}
+                  <span className="min-w-0 leading-snug sm:truncate">{sug}</span>
                 </button>
               ))}
             </div>

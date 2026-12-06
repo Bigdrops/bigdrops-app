@@ -636,7 +636,9 @@ export function BoluChatWorkspace({
       role="region"
       aria-label="Contextual follow-up suggestions"
     >
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+      {/* Phones wrap the follow-ups so nothing scrolls sideways; wider viewports
+          keep the compact single-row chip rail. */}
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:overflow-x-auto no-scrollbar py-0.5 min-w-0">
         {suggestions.map((sug, idx) => (
           <button
             key={idx}
@@ -699,7 +701,7 @@ export function BoluChatWorkspace({
       aria-label="Bolu Assistant Workspace"
     >
       {/* Root Full-Height Enterprise Workspace Container */}
-      <div className="ac-window relative flex flex-col w-full h-[100dvh] md:h-[96vh] max-h-[100dvh] md:max-h-[96vh] max-w-[1600px] rounded-none lg:rounded-2xl border border-[var(--ac-line)] bg-[var(--ac-surface)] shadow-2xl overflow-hidden">
+      <div className="ac-window relative flex flex-col w-full min-w-0 h-[100dvh] md:h-[96vh] max-h-[100dvh] md:max-h-[96vh] max-w-[1600px] rounded-none lg:rounded-2xl border border-[var(--ac-line)] bg-[var(--ac-surface)] shadow-2xl overflow-hidden">
         <div className="relative flex flex-1 min-h-0 w-full overflow-hidden">
           {/* 1. Mobile Phone Viewport ('fold-closed'): Single column + slide-out drawer + bottom sheet */}
           {viewport === 'fold-closed' ? (

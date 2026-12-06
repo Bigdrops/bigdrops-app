@@ -58,7 +58,10 @@
 
 .ac-log {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
+  /* The transcript never scrolls sideways: content must fit the column. */
+  overflow-x: hidden;
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -72,7 +75,11 @@
   justify-content: center;
   text-align: center;
   margin: auto;
+  /* Shrink with the column instead of holding its 440px maximum, which
+     overflowed the transcript (and made it scroll) on phone widths. */
+  width: 100%;
   max-width: 440px;
+  min-width: 0;
   padding: 24px 16px;
 }
 
@@ -100,7 +107,11 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
   padding: 8px 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
   border-radius: 12px;
   border: 1px solid var(--ac-line);
   background: var(--ac-muted-surface);
