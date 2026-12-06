@@ -366,3 +366,200 @@ The worktree was already non-clean. Numerous unrelated modified and untracked Bo
 ### 12.10 Final Git Status and Attribution Uncertainty
 
 The worktree was already non-clean at audit start and contained many tracked modifications and untracked files, including unrelated Bolu hook/test changes, UI work, and reports. Final status was rechecked after the read-only verification; no Git state was altered. `docs/reports/cloudzyro-security/cloudzyro-remediation-readiness.md` was already untracked before this audit. Only this report was appended as the audit output; all other existing changes were preserved. Attribution of the current full-suite failure to an earlier baseline is unavailable. No application code, tests, configuration, deployment settings, environment variables, databases, or Cloudzyro state were modified.
+
+## 13. Phase 7: Archive Source Symlink Validation (2026-12-06)
+
+### 13.1 Status
+
+**Status: Partially completed.** The source-root and explicit-file symlink validation is implemented, focused tests passed with two host-capability skips, audit and typecheck passed, and a fresh archive passed metadata inspection. The required repository-wide `git diff --check` did not pass because an unrelated existing modified file has a trailing blank line. Actual file symlink tests were unavailable on this Windows host. No deployment or production changes occurred.
+
+### 13.2 Files Changed for Phase 7
+
+- `scripts/build-cloudzyro-backend-zip.cjs` — added `lstatSync` validation for the source root, required `api`, `src`, and `public` directories, required `package.backend.json` and `server.ts` files, and optional `tsconfig.json` when present. Symlinks and non-matching file types fail clearly before staging is created or replaced. Recursive traversal now validates each directory before reading it and retains the existing skip for symlink entries and copy-only-regular-file behavior. Environment filename filters, explicit packaging list, backend manifest, archive creation, and staging `finally` cleanup remain in place.
+- `src/tests/ai-assistant/server.test.ts` — added isolated temporary fixtures for actual symlinked `api`, `src`, and `public` roots; added explicit root-file symlink cases for `package.backend.json`, `server.ts`, and `tsconfig.json`; retained recursive symlink, environment exclusion, ordinary file, manifest, and staging cleanup coverage. Tests probe actual file and directory symlink capability and mark unsupported cases as skipped instead of treating synthetic entries as proof.
+- `docs/reports/cloudzyro-security/cloudzyro-remediation-readiness.md` — appended this Phase 7 record. Historical Phase 1–6 sections were preserved.
+- `docs/integrations/cloudzyro-deployment.md` — not changed; current instructions remain consistent with the packaging behavior reviewed in Phase 6.
+
+### 13.3 Regression Test and Platform Evidence
+
+`bun test src/tests/ai-assistant/server.test.ts`: **18 passed, 2 skipped, 0 failed** (20 tests). The actual directory-symlink tests ran and rejected each of the `api`, `src`, and `public` root symlinks before creating staging or an archive. Ordinary packaging fixtures continued to include regular backend files and the manifest, exclude `.env*` and vault-runtime names, skip recursive symlink entries, and clean staging on success and simulated archive failure.
+
+The host allowed actual directory symlinks (junctions) but denied actual file symlink creation. The explicit root-file symlink test and recursive file-symlink test were therefore **skipped**, with the reason shown by Bun. Those tests remain enabled for a symlink-capable host. No synthetic `Dirent` result is reported as actual symlink coverage. The file symlink rejection is established by source inspection here, but not by an actual file symlink test on this host.
+
+### 13.4 Verification Results
+
+- `bun test src/tests/ai-assistant/server.test.ts`: **passed**, 18 pass / 2 skipped / 0 fail.
+- `bun run audit:load`: **exit 0**; scanned 1,171 files and reported 64 oversized files, 8 broad selects, 1 component fetch, and 4 heavy limits. The scanner includes the active unrelated worktree content; warnings were not changed in this task.
+- `bun run typecheck` after the audit: **passed**, exit 0.
+- `git diff --check`: **failed** on pre-existing unrelated worktree content: `src/lib/ai-assistant/bolu-commercial-state.ts:986: new blank line at EOF`. No unrelated file was changed. `git diff --check -- scripts/build-cloudzyro-backend-zip.cjs src/tests/ai-assistant/server.test.ts` produced no whitespace errors (exit 0); Git emitted only line-ending conversion warnings.
+- Full `bun test src/tests/ai-assistant/`: **failed**, 869 passed / 1 failed / 2 skipped across 61 files. The failure remains `Bolu Operational Remediation: useBoluThread.ts passes tenantClient and entityId for authoritative persistence` in `src/tests/ai-assistant/bolu-operational-remediation.test.ts`, outside this task. It is in the separate modified Bolu hook/test work and was not changed. No clean baseline was available to establish when that failure began.
+- Fresh archive generated at a unique temporary path: **6,812,125 bytes, 1,763 entries**. Filename/type/manifest inspection found zero basenames beginning `.env` case-insensitively, zero `.vault-runtime.env` suffix entries, and zero symlink entries. `package.json` matched `package.backend.json`. Required `server.ts`, `api/bolu-chat.ts`, both vault source files, and the repository's actual `public/_redirects` were present. The staging directory was absent after success. The archive generator's output included only archive path and byte size; no secret contents were printed.
+- `bun run build` was not run. No Cloudzyro, Vercel, production Supabase, environment, or deployment settings were accessed or changed.
+
+### 13.5 Security Limits and Remaining Evidence
+
+Source-root symlinks are rejected before traversal and explicit root files are checked as regular non-symlink files before copying. The actual directory-root cases passed on this host. Actual file-symlink regression cases still require execution on a host where file symlink creation is permitted. Archive filename and file-type inspection cannot prove that secret bytes are not embedded in an ordinary regular file under a benign name. The archive inspection is local evidence only and does not establish Cloudzyro runtime state or deployment correctness. The live Cloudzyro `NODE_ENV` and separate deployment authorization remain outstanding from Phase 6.
+
+### 13.6 Final Git Status and Attribution
+
+The worktree was non-clean before Phase 7 and contained unrelated modified Bolu/UI/report files and untracked harness data. Final status showed the scoped packager and test files modified along with those existing changes; the Phase 7 report append is also task-attributable. Other listed worktree changes were preserved. Because the shared worktree has no clean baseline and includes ongoing unrelated edits, attribution of unrelated audit warnings and the full-suite failure remains uncertain. No files were staged, committed, pushed, stashed, reset, checked out, or cleaned.
+
+**Completion status: Partially completed — implementation exists, but the repository-wide diff check failed on unrelated existing work and actual file symlink tests could not run on this host.** This record does not establish deployment readiness or authorize deployment.
+
+## 14. Phase 8: Final Verification and Deployment Readiness (2026-12-06)
+
+### 14.1 Status and Scope
+
+**Status: Partially completed.** The repository-level environment, health, archive, test, and scoped static checks passed. Actual directory symlinks were tested. Windows denied actual file symlink creation, so those filesystem tests were skipped after explicit attempts. Current Cloudzyro runtime evidence is also unavailable. This assessment changed only this report; it did not change application code, tests, configuration, or production state.
+
+**OBSERVATION:** Review covered the Phase 5–7 report records and the current `scripts/build-cloudzyro-backend-zip.cjs`, `src/tests/ai-assistant/server.test.ts`, `server.ts`, `package.json`, `package.backend.json`, `.gitignore`, and `docs/integrations/cloudzyro-deployment.md`. The worktree was non-clean at the start. Existing unrelated Bolu, UI, and report changes were preserved.
+
+### 14.2 Symlink and Archive Verification
+
+**OBSERVATION — Selected source roots:** The test suite created actual directory symlinks outside isolated temporary source fixtures for `api`, `src`, and `public`. Each was rejected with the unsafe-directory error before staging or archive creation. All three cases passed on this host.
+
+**OBSERVATION — Explicit files:** The suite's actual symlink test for `package.backend.json`, `server.ts`, and `tsconfig.json` was skipped because Windows denied file symlink creation. Independent attempts for each filename returned Windows error code `EPERM`. No link targeted a sensitive file. The test is retained and will run on a host that permits file symlinks. Source inspection confirms `lstatSync` rejects symlink and non-regular explicit files before copying; this audit did not claim actual file-symlink execution.
+
+**OBSERVATION — Recursive traversal:** A separate temporary fixture used an actual directory junction inside `src` to an external directory. The packager copied an ordinary regular file, did not copy the external file through the junction, and removed staging. The focused test also retains an actual recursive file-symlink case, but that test was skipped because file links were unavailable. Source inspection confirms recursive traversal skips `Dirent.isSymbolicLink()` entries, copies only regular files, descends only real directories, and ignores other entry types that are neither directories nor regular files.
+
+**OBSERVATION — Fresh archive:** A new archive was written to a unique temporary directory. It contained 1,763 entries and was 6,812,125 bytes. Metadata and entry inspection found:
+
+- Zero basenames beginning with `.env`, case-insensitively.
+- Zero `.vault-runtime.env` entries.
+- Zero symbolic-link entries.
+- `package.json` matched `package.backend.json`.
+- `server.ts`, `api/bolu-chat.ts`, both provider-vault source files, and the repository's actual `public/_redirects` were present.
+- The staging directory was absent after successful packaging.
+
+The existing focused packaging fixture also passed the simulated archive-runner failure cleanup check. Archive inspection used names, file types, and manifest metadata only. It does not prove that a secret is not embedded in an ordinary regular file under a benign name.
+
+### 14.3 Environment and Health Findings
+
+**OBSERVATION:** `initializeEnvironment()` runs at `server.ts` module initialization and reads repository-root `.env` only when `NODE_ENV === 'development'`. Existing process values, including empty strings, are not overwritten. `.vault-runtime.env` has no load path. The root local `start` script sets development mode with `cross-env`; the backend manifest's production server command remains `bun server.ts` and does not set development mode.
+
+**OBSERVATION:** The focused tests passed for development loading, exact production and other marker behavior, process-value precedence, and the three public health routes. `/`, `/health`, and `/api/health` return only generic `status`, `service`, `uptime`, and `timestamp` fields. They do not expose credential values or fingerprints. Health is liveness only and does not prove vault decryption, provider availability, or Bolu inference.
+
+**OBSERVATION:** The deployment guide matches the repository's startup and environment-loading policy and describes generic health behavior without claiming that health proves inference or decryption. No guide change was required.
+
+### 14.4 Verification Commands and Results
+
+- `bun test src/tests/ai-assistant/server.test.ts`: **exit 0**; 18 passed, 2 skipped, 0 failed (20 tests). The skips are the actual file-symlink tests described above.
+- `bun run audit:load`: **exit 0**; scanned 1,171 files and reported 64 oversized files, 8 broad selects, 1 component fetch, and 4 heavy limits. These are repository findings, not failures of this remediation.
+- `bun run typecheck`: **exit 0**.
+- `git diff --check -- scripts/build-cloudzyro-backend-zip.cjs src/tests/ai-assistant/server.test.ts server.ts package.json package.backend.json .gitignore`: **exit 0**. Git printed line-ending conversion warnings for the two modified scoped files.
+- Fresh archive generation and inspection: **exit 0**, as recorded in Section 14.2.
+- Failure-path staging cleanup: **passed** in the focused fixture using a simulated archive-runner error.
+- Full AI-assistant suite: **not rerun**, as instructed unless a new regression was found. The Phase 6 record's unrelated operational-remediation assertion failure remains a prior reported failure, not a result independently rerun in this assessment. Attribution to a clean baseline remains uncertain.
+- `bun run build`: **not run**.
+
+### 14.5 Cloudzyro Evidence and Unknowns
+
+**OPERATOR CONFIRMATION — Historical only:** Phase 2 records that an operator confirmed the dashboard had `SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` configured and confirmed that the service-role key was the exact legacy input used for existing v1 records. That confirmation is not an independent observation of the effective environment in the active running process. A dashboard configuration screenshot alone does not establish this.
+
+**UNKNOWN — Effective `NODE_ENV`:** No evidence establishes that the active Cloudzyro process currently receives the literal `NODE_ENV=production`.
+
+**UNKNOWN — Active deployment identity:** No current deployment ID, revision, or running-container identity was independently established.
+
+**UNKNOWN — Effective required variables:** Current process-level presence of `SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` was not verified. The existing v1 key compatibility confirmation is historical operator confirmation; the active process value was not checked. The production distribution of `key_version = 2` records also remains unknown. If such records exist, the matching `BOLU_ENCRYPTION_KEY` requirement must be confirmed without querying production as part of this audit.
+
+**PROPOSAL — Required operator evidence:** Before deployment authorization, an authorized operator should obtain a current, redacted inspection of the effective environment for the running Cloudzyro process, bound to its active deployment ID/revision. It must confirm literal `NODE_ENV=production` and presence of the three required variable names without displaying their values. The operator must also confirm through a secure secret reference or equivalent controlled attestation that the effective service-role key is the exact legacy v1 key. Separately establish whether production has any v2 records through an already-authorized source; if it does, confirm the required matching encryption key is present without disclosing it. Do not use a public health response as a substitute for these checks.
+
+### 14.6 Deployment Readiness Decision
+
+**DECISION: Not ready for deployment authorization based on this audit alone.** Local repository evidence supports the fail-closed environment policy and archive symlink protections. The only file-symlink cases could not execute on this Windows host, and the active Cloudzyro environment, deployment identity, and effective key compatibility remain unknown. Obtain the operator evidence in Section 14.5 and retain separate deployment authorization. This audit performed no deployment action.
+
+### 14.7 Final Git Status and Attribution Uncertainty
+
+The worktree remained non-clean. Existing modified and untracked Bolu, UI, and report files were present at the start and preserved. The Phase 8 task-attributable change is this appended report section; no application or test implementation was changed during this audit. Final Git status was inspected after verification. No files were staged, committed, pushed, stashed, reset, checked out, or cleaned. The known full-suite failure remains attributed only to its separate test/code path; without a clean baseline, its historical origin remains uncertain. No Cloudzyro, Vercel, environment, or production database state was accessed or changed.
+
+## 15. Phase 9: Production Runtime Evidence Collection (2026-12-06)
+
+### 15.1 Scope and Authority
+
+**Status: Partially completed.** This phase reviewed repository records and available read-only evidence sources. It did not access Cloudzyro or production Supabase. No current sanitized operator evidence was supplied by the collection time below, and this session had no Cloudzyro read-only connector. Production facts that require live evidence remain `UNKNOWN`.
+
+**OBSERVATION — Evidence collection time:** 2026-12-06 13:45:29 UTC / 14:45:29 Africa/Lagos. Source: local repository and available tool inventory. This timestamp applies to this repository review only, not to Cloudzyro runtime state.
+
+**OBSERVATION — Initial Git status:** The worktree was non-clean. It contained modified Cloudzyro integration guides, the remediation report, packaging code/tests, multiple Bolu/UI files, an unrelated Bolu report, and untracked harness data, a deployment report, a migration, and Bolu source/test files. No staged changes were shown. These changes were preserved.
+
+### 15.2 Active Deployment Identity
+
+**UNKNOWN:** The active deployment/revision, running instance/container identity, and status for service `bourxe-api` (service ID `stf5d978b3bea505c3`) were not established. No evidence tied a deployment to the revision currently serving production traffic was provided.
+
+**REFERENCE:** The untracked repository note `docs/reports/cloudzyro-deploy/2026-12-06-bolu-stage1-4-backend-deploy.md` records that its deployment attempt was blocked, no deployment was performed, and no version or console URL resulted from that attempt. This note is repository documentation, not a direct observation of the current service and does not establish the active production deployment identity.
+
+### 15.3 Effective Runtime Evidence Matrix
+
+The following status applies to the effective environment of the active running process, not merely dashboard configuration:
+
+| Item | Status | Evidence source and time | Deployment scope and limitation |
+| :--- | :--- | :--- | :--- |
+| Active deployment/revision and running instance | **UNKNOWN** | No current operator evidence supplied by 2026-12-06 13:45:29 UTC. Repository records reviewed at that time. | No active deployment identity available to bind other runtime evidence to. |
+| `NODE_ENV=production` | **UNKNOWN** | No active-process inspection or sanitized operator evidence supplied by 2026-12-06 13:45:29 UTC. | Repository startup configuration is not evidence of the effective Cloudzyro process value. |
+| `SUPABASE_URL` | **UNKNOWN** | Current effective process not observed. Phase 2 contains historical dashboard configuration confirmation only. | Historical configuration is not current process evidence. |
+| `VITE_SUPABASE_ANON_KEY` | **UNKNOWN** | Current effective process not observed. Phase 2 contains historical dashboard configuration confirmation only. | `SUPABASE_ANON_KEY` is not a substitute. No Vercel frontend setting was used as evidence. |
+| `SUPABASE_SERVICE_ROLE_KEY` presence | **UNKNOWN** | Current effective process not observed. Phase 2 contains historical dashboard configuration confirmation only. | Presence and effective value in the running process remain unverified. |
+| Effective service-role key compatibility with existing v1 ciphertexts | **UNKNOWN** | No fresh controlled comparison or operator attestation supplied by 2026-12-06 13:45:29 UTC. | No key value, prefix, suffix, length, hash, fingerprint, or derived material was requested or collected. |
+| Current production provider-record counts by `key_version` | **UNKNOWN** | No current authorized non-secret operational record found in the reviewed report set by 2026-12-06 13:45:29 UTC. No production query was run. | Phase 2 records a historical count of eight v1 rows as of its cited November 2026 incident; this does not establish current distribution. |
+| `BOLU_ENCRYPTION_KEY` available and compatible, if v2 records exist | **UNKNOWN** | No current active-process evidence or operator attestation supplied. | Whether v2 records exist is itself unknown. No secret value or derived material was accessed. |
+
+### 15.4 Historical Operator Confirmations
+
+**OPERATOR ATTESTATION — Historical, not current runtime observation:** Phase 2 records an operator confirmation that the Cloudzyro dashboard had `SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` configured at that time, and that the service-role key was the exact legacy input used for existing v1 records. The underlying dashboard screenshot was not independently inspected in this phase. This does not prove the effective process environment or deployment now running.
+
+**REFERENCE:** Phase 2's provider-row count is tied to an earlier incident date only. No current, authorized non-secret operational record was found to establish the present key-version distribution.
+
+### 15.5 File-Symlink Test Limitation
+
+**REFERENCE:** Phase 8 records actual directory-symlink tests for `api`, `src`, and `public` passing on the Windows host. It also records that actual file symlink creation for `package.backend.json`, `server.ts`, and `tsconfig.json` was denied with Windows `EPERM`; those tests were skipped. Source inspection was not reported as actual file-symlink test coverage.
+
+**PROPOSAL:** Run the retained actual file-symlink regression cases on a host that permits file symlink creation. This is a separate local test task and does not require any Cloudzyro action.
+
+### 15.6 Required Operator Evidence and Outstanding Blockers
+
+**PROPOSAL:** An authorized operator should provide a sanitized evidence record tied to the active `bourxe-api` process that contains only:
+
+1. Service ID, active deployment/revision ID, running instance/container identity if available, current status, collection timestamp/timezone, and evidence source.
+2. The literal effective `NODE_ENV` value for that process.
+3. Present/absent results for `SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`, with all values redacted.
+4. A trusted controlled comparison result of `MATCH`, `MISMATCH`, or `UNKNOWN` for whether the effective service-role key is identical to the legacy v1 derivation input. Include the attesting operator, time, and deployment identity only. Return no secret or reusable derived material.
+5. Current provider-record counts by `key_version` from an already-authorized non-secret operational record. If no such record exists, make a separate authorization decision about a narrowly scoped read-only query in a later task; no query was performed here.
+6. If v2 records exist, a sanitized operator attestation that the matching `BOLU_ENCRYPTION_KEY` is available to the same active runtime.
+
+Do not provide secret values, secret-derived fingerprints, tenant/provider data, ciphertexts, or revealing screenshots. A successful health response cannot prove vault decryption or successful inference.
+
+### 15.7 Deployment-Readiness Decision
+
+**DECISION: Deployment readiness cannot be recommended from the evidence available.** Active deployment identity, effective `NODE_ENV`, required runtime variable presence, v1 key compatibility for the active process, current `key_version` distribution, and conditional v2-key availability remain unknown. A v1 key mismatch would block deployment. Missing evidence must not be treated as a pass. A separate explicit operator authorization is required even after evidence gaps are resolved.
+
+### 15.8 Final Git Status and Attribution Uncertainty
+
+**OBSERVATION — Final Git status:** The worktree remained non-clean and continued to contain the pre-existing modified and untracked repository work listed at phase start. The only task-attributable change was this appended Phase 9 report section. No application code, tests, deployment files, or environment files were changed. No files were staged, committed, pushed, stashed, reset, checked out, or cleaned.
+
+Attribution of unrelated work remains uncertain because the shared worktree has no clean baseline. No Cloudzyro, Vercel, production Supabase, or Telegram access occurred. No deployment, upload, restart, restore, environment change, production query, or data mutation occurred.
+
+### 15.9 Operator Follow-Up and Safest Read-Only Evidence Method
+
+**OPERATOR ATTESTATION — Dashboard configuration only:** At 2026-12-06 13:47:56 UTC / 14:47:56 Africa/Lagos, the operator stated that the variables are configured in the Cloudzyro dashboard, but that verified evidence from the active running process is unavailable. The reply did not provide an itemized per-variable result, active deployment identity, effective `NODE_ENV`, v1 key comparison result, current key-version counts, or v2-key availability result. This broad dashboard confirmation does not change the `UNKNOWN` statuses in Section 15.3.
+
+**PROPOSAL — Safest read-only collection sequence:**
+
+1. Use Cloudzyro's existing read-only deployment/status view or API to identify the deployment currently serving traffic for the target service. Record its active revision/deployment ID, instance/container identity if available, status, timestamp, and source. Do not substitute “latest configured” or “completed” for “currently serving.”
+2. Use an existing authorized process-inspection facility bound to that active instance. Request an allowlisted result containing only the literal `NODE_ENV` value and present/absent booleans for `SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`. Do not use an environment dump, display unrelated variables, or retain secret values in terminal history or logs. If the facility cannot provide this safely, report the affected items as unknown.
+3. Have a trusted operator compare the effective service-role key with the approved v1 legacy input inside an authorized secure environment. Return only `MATCH`, `MISMATCH`, or `UNKNOWN`, with the operator, timestamp, and active deployment identity. Do not return the key or any reusable derived value.
+4. First request an existing authorized non-secret operational record that reports only current counts by `key_version`. If none exists, obtain a separate operator decision before any production query. This phase did not query production. If v2 records are reported, request a separate sanitized attestation that the matching `BOLU_ENCRYPTION_KEY` is present in the same active runtime.
+
+This procedure must use existing controls. Do not add an endpoint, code, diagnostic log, deployment, or configuration change to obtain evidence.
+
+**DECISION:** Production runtime evidence remains insufficient. Deployment readiness is not recommended. Separate deployment authorization remains required even after these evidence items are resolved.
+
+### 15.10 Operator-Supplied Dashboard Screenshots
+
+**OBSERVATION — Screenshot contents only:** The operator supplied two Cloudzyro dashboard screenshots in this conversation. They were received on 2026-12-06 at approximately 13:57:52 UTC / 14:57:52 Africa/Lagos. The screenshots do not show their capture timestamp; the collection time is not proof of when the dashboard state was captured.
+
+- The Versions view labels version `v14` as `Live`, with a deployment note dated Nov 23. The page banner says the service is resting. The image does not show a running instance/container identity or effective process environment. This is evidence of what the supplied dashboard view displays, not independent proof of the process currently serving traffic. The version date also predates the Phase 5–7 repository remediation dated Dec 6; the screenshot does not show that remediation deployed.
+- The Environment variables view displays the names `SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY` as Sensitive and available to Build and runtime, with dashboard update dates shown as Nov 15. Variable values are hidden. This is operator-supplied evidence of dashboard configuration only. It does not prove the values reached a running process, remain active in its environment, or match the legacy v1 derivation input.
+- The visible environment list does not show `NODE_ENV`. This does not prove it is absent, because the platform may inject it outside the listed dashboard variables.
+- The screenshots do not establish current provider-record counts by `key_version` or whether a matching v2 encryption key is available.
+
+**DECISION:** These screenshots add dashboard-level context but do not resolve any effective-process or ciphertext-compatibility `UNKNOWN` in Section 15.3. The earlier operator reply that variables were configured is consistent with the second screenshot; neither source is active-process evidence. No secret values were visible or transcribed into this report.
