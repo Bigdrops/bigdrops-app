@@ -2,52 +2,96 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 
-const stageDir = path.join(process.env.TEMP || 'C:\\Users\\DELL\\AppData\\Local\\Temp', 'cloudzyro-stage');
-const zipPath = path.join(process.env.TEMP || 'C:\\Users\\DELL\\AppData\\Local\\Temp', 'cloudzyro-server-only.zip');
-
-if (fs.existsSync(stageDir)) {
-  fs.rmSync(stageDir, { recursive: true, force: true });
-}
-fs.mkdirSync(stageDir, { recursive: true });
-
-// Copy package.backend.json as package.json
-fs.copyFileSync('package.backend.json', path.join(stageDir, 'package.json'));
-
-// Copy server.ts and tsconfig.json
-fs.copyFileSync('server.ts', path.join(stageDir, 'server.ts'));
-if (fs.existsSync('tsconfig.json')) {
-  fs.copyFileSync('tsconfig.json', path.join(stageDir, 'tsconfig.json'));
+/**
+ * Returns true if a filename is a local environment or runtime-vault secret file
+ * that must never be included in the Cloudzyro deployment archive.
+ */
+function isForbiddenEnvFile(name) {
+  const normalizedName = name.toLowerCase();
+  return (
+    normalizedName.startsWith('.env') ||
+    normalizedName === '.vault-runtime.env' ||
+    normalizedName.endsWith('.vault-runtime.env')
+  );
 }
 
-// Copy directories: api, src, public
+/**
+ * Recursively copies a directory into the staging folder while excluding
+ * forbidden environment/secret files.
+ */
 function copyDir(src, dest) {
   if (!fs.existsSync(src)) return;
   fs.mkdirSync(dest, { recursive: true });
   const entries = fs.readdirSync(src, { withFileTypes: true });
   for (const entry of entries) {
+    if (isForbiddenEnvFile(entry.name)) continue;
+    if (entry.isSymbolicLink()) continue;
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
     if (entry.isDirectory()) {
       copyDir(srcPath, destPath);
-    } else {
+    } else if (entry.isFile()) {
       fs.copyFileSync(srcPath, destPath);
     }
   }
 }
 
-copyDir('api', path.join(stageDir, 'api'));
-copyDir('src', path.join(stageDir, 'src'));
-copyDir('public', path.join(stageDir, 'public'));
+/**
+ * Packages the server-only Cloudzyro deployment archive and guarantees
+ * removal of the temporary staging directory on both success and failure.
+ */
+function buildCloudzyroBackendZip(options = {}) {
+  const tempRoot = options.tempDir || process.env.TEMP || 'C:\\Users\\DELL\\AppData\\Local\\Temp';
+  const sourceRoot = options.sourceRoot || process.cwd();
+  const stageDir = options.stageDir || path.join(tempRoot, 'cloudzyro-stage');
+  const zipPath = options.zipPath || path.join(tempRoot, 'cloudzyro-server-only.zip');
+  const archiveRunner =
+    options.archiveRunner ||
+    ((targetZip, sourceStage) => {
+      execSync(`tar -a -cf "${targetZip}" -C "${sourceStage}" .`);
+    });
 
-// Stage authoritative vault runtime environment for server initialization
-if (fs.existsSync('.env')) {
-  const vaultEnvDest = path.join(stageDir, 'src', 'lib', 'ai-assistant', '.vault-runtime.env');
-  fs.copyFileSync('.env', vaultEnvDest);
+  try {
+    if (fs.existsSync(stageDir)) {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    }
+    fs.mkdirSync(stageDir, { recursive: true });
+
+    // Copy package.backend.json as package.json
+    fs.copyFileSync(path.join(sourceRoot, 'package.backend.json'), path.join(stageDir, 'package.json'));
+
+    // Copy server.ts and tsconfig.json
+    fs.copyFileSync(path.join(sourceRoot, 'server.ts'), path.join(stageDir, 'server.ts'));
+    if (fs.existsSync(path.join(sourceRoot, 'tsconfig.json'))) {
+      fs.copyFileSync(path.join(sourceRoot, 'tsconfig.json'), path.join(stageDir, 'tsconfig.json'));
+    }
+
+    // Copy directories: api, src, public (forbidden .env* files are filtered out)
+    copyDir(path.join(sourceRoot, 'api'), path.join(stageDir, 'api'));
+    copyDir(path.join(sourceRoot, 'src'), path.join(stageDir, 'src'));
+    copyDir(path.join(sourceRoot, 'public'), path.join(stageDir, 'public'));
+
+    if (fs.existsSync(zipPath)) {
+      fs.unlinkSync(zipPath);
+    }
+
+    archiveRunner(zipPath, stageDir);
+    const size = fs.statSync(zipPath).size;
+    console.log('Archive created successfully at:', zipPath, 'Size:', size, 'bytes');
+    return { zipPath, stageDir, size };
+  } finally {
+    if (fs.existsSync(stageDir)) {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    }
+  }
 }
 
-if (fs.existsSync(zipPath)) {
-  fs.unlinkSync(zipPath);
+if (require.main === module) {
+  buildCloudzyroBackendZip();
 }
 
-execSync(`tar -a -cf "${zipPath}" -C "${stageDir}" .`);
-console.log('Archive created successfully at:', zipPath, 'Size:', fs.statSync(zipPath).size, 'bytes');
+module.exports = {
+  buildCloudzyroBackendZip,
+  copyDir,
+  isForbiddenEnvFile,
+};

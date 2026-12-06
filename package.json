@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "bun run server",
+    "server": "cross-env NODE_ENV=development bun server.ts",
     "dev": "vite",
     "build": "cross-env NODE_OPTIONS=--max-old-space-size=8192 vite build",
     "test": "node --experimental-loader ./src/tests/resolve-alias.js --test \"src/tests/critical/*.test.js\"",

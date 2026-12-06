@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { router, withCors } from '../../../server'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { initializeEnvironment, router, unquoteEnvValue, withCors } from '../../../server'
 import {
   OPTIONS as providerOptions,
   GET as providerGet,
@@ -266,5 +269,267 @@ describe('server.ts — Bun HTTP Server Router & CORS', () => {
     assert.equal(isTransientResponseStatus(200), false)
     assert.equal(isTransientResponseStatus(401), false)
     assert.equal(isTransientResponseStatus(404), false)
+  })
+})
+
+describe('Cloudzyro Security Hardening — Environment, Health & Packaging', () => {
+  it('returns only generic liveness information from public health endpoints', async () => {
+    for (const route of ['/', '/health', '/api/health']) {
+      const res = await router(new Request(`http://localhost:3000${route}`, { method: 'GET' }))
+      assert.equal(res.status, 200)
+      const body = (await res.json()) as Record<string, unknown>
+
+      assert.equal(body.status, 'ok')
+      assert.equal(body.service, 'bouxre-ai-backend')
+      assert.equal(typeof body.uptime, 'number')
+      assert.equal(typeof body.timestamp, 'string')
+      assert.deepEqual(Object.keys(body).sort(), ['service', 'status', 'timestamp', 'uptime'])
+    }
+  })
+
+  it('loads .env for exact NODE_ENV=development without overwriting provided values', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bolu-env-dev-'))
+    try {
+      fs.writeFileSync(path.join(tmpDir, '.env'), 'DEV_ONLY="local-value"\nALREADY_SET=from-file\nEMPTY_BUT_SET=from-file\n')
+      fs.mkdirSync(path.join(tmpDir, 'src', 'lib', 'ai-assistant'), { recursive: true })
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'lib', 'ai-assistant', '.vault-runtime.env'),
+        'VAULT_ONLY=must-not-load\nDEV_ONLY=vault-override\n',
+      )
+
+      const devEnv: Record<string, string | undefined> = {
+        NODE_ENV: 'development',
+        ALREADY_SET: 'platform-wins',
+        EMPTY_BUT_SET: '',
+      }
+      initializeEnvironment({ env: devEnv, cwd: tmpDir })
+
+      assert.equal(devEnv.DEV_ONLY, 'local-value')
+      assert.equal(devEnv.ALREADY_SET, 'platform-wins')
+      assert.equal(devEnv.EMPTY_BUT_SET, '')
+      assert.equal(devEnv.VAULT_ONLY, undefined)
+      assert.equal(unquoteEnvValue(" 'quoted-local-value' "), 'quoted-local-value')
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not load .env for exact NODE_ENV=production', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bolu-env-prod-'))
+    try {
+      fs.writeFileSync(path.join(tmpDir, '.env'), 'LOCAL_ONLY=fixture-value\n')
+      fs.mkdirSync(path.join(tmpDir, 'src', 'lib', 'ai-assistant'), { recursive: true })
+      fs.writeFileSync(
+        path.join(tmpDir, 'src', 'lib', 'ai-assistant', '.vault-runtime.env'),
+        'VAULT_ONLY=fixture-value\n',
+      )
+
+      const prodEnv: Record<string, string | undefined> = { NODE_ENV: 'production' }
+      initializeEnvironment({ env: prodEnv, cwd: tmpDir })
+
+      assert.equal(prodEnv.LOCAL_ONLY, undefined)
+      assert.equal(prodEnv.VAULT_ONLY, undefined)
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('does not load .env when NODE_ENV is missing, empty, malformed, or differently cased', () => {
+    const markers: Array<string | undefined> = [
+      undefined,
+      '',
+      'Production',
+      ' production ',
+      'prod',
+      'Development',
+      'development ',
+      '"production"',
+    ]
+
+    for (const marker of markers) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bolu-env-fail-closed-'))
+      try {
+        fs.writeFileSync(path.join(tmpDir, '.env'), 'LOCAL_ONLY=fixture-value\nNODE_ENV=production\n')
+        fs.mkdirSync(path.join(tmpDir, 'src', 'lib', 'ai-assistant'), { recursive: true })
+        fs.writeFileSync(
+          path.join(tmpDir, 'src', 'lib', 'ai-assistant', '.vault-runtime.env'),
+          'VAULT_ONLY=fixture-value\n',
+        )
+
+        const env: Record<string, string | undefined> = {}
+        if (marker !== undefined) env.NODE_ENV = marker
+        initializeEnvironment({ env, cwd: tmpDir })
+
+        assert.equal(env.LOCAL_ONLY, undefined, `Unexpected .env load for NODE_ENV=${String(marker)}`)
+        assert.equal(env.VAULT_ONLY, undefined)
+        assert.equal(env.NODE_ENV, marker)
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  it('packaging excludes every .env prefix, preserves regular backend files, and cleans staging', () => {
+    const pkgScript = require('../../../scripts/build-cloudzyro-backend-zip.cjs') as {
+      buildCloudzyroBackendZip: (opts?: Record<string, unknown>) => { zipPath: string; stageDir: string; size: number }
+      isForbiddenEnvFile: (name: string) => boolean
+    }
+
+    for (const name of [
+      '.env', '.env.local', '.env.production', '.envfoo', '.envrc', '.ENV', '.ENV.local',
+      '.vault-runtime.env', 'nested.vault-runtime.env',
+    ]) {
+      assert.equal(pkgScript.isForbiddenEnvFile(name), true, `${name} must be excluded`)
+    }
+    assert.equal(pkgScript.isForbiddenEnvFile('vite-env.d.ts'), false)
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bolu-pkg-test-'))
+    const backendManifest = {
+      name: 'backend-fixture',
+      version: '1.0.0',
+      dependencies: { '@supabase/supabase-js': '2.0.0' },
+      devDependencies: { 'cross-env': '1.0.0' },
+    }
+    try {
+      const sourceRoot = path.join(tmpRoot, 'source')
+      fs.mkdirSync(path.join(sourceRoot, 'api'), { recursive: true })
+      fs.mkdirSync(path.join(sourceRoot, 'src', 'lib', 'ai-assistant'), { recursive: true })
+      fs.mkdirSync(path.join(sourceRoot, 'public'), { recursive: true })
+      fs.writeFileSync(path.join(sourceRoot, 'package.backend.json'), JSON.stringify(backendManifest))
+      fs.writeFileSync(path.join(sourceRoot, 'server.ts'), 'export {}')
+      fs.writeFileSync(path.join(sourceRoot, 'tsconfig.json'), '{}')
+      fs.writeFileSync(path.join(sourceRoot, 'api', 'bolu-chat.ts'), 'export {}')
+      fs.writeFileSync(path.join(sourceRoot, '.env'), 'fixture=value')
+      for (const [index, name] of ['.env', '.env.local', '.env.production', '.envfoo', '.envrc', '.ENV', '.ENV.local'].entries()) {
+        const targetDir = index % 2 === 0 ? path.join(sourceRoot, 'api') : path.join(sourceRoot, 'src')
+        fs.writeFileSync(path.join(targetDir, name), 'fixture=value')
+      }
+      fs.writeFileSync(path.join(sourceRoot, 'src', 'lib', 'ai-assistant', '.vault-runtime.env'), 'fixture=value')
+      fs.writeFileSync(path.join(sourceRoot, 'src', 'lib', 'ai-assistant', 'connection-vault.ts'), 'export {}')
+      fs.writeFileSync(path.join(sourceRoot, 'public', 'index.html'), '<html></html>')
+      const stageDir = path.join(tmpRoot, 'cloudzyro-stage')
+      const zipPath = path.join(tmpRoot, 'cloudzyro-server-only.zip')
+      const stagedFiles: string[] = []
+      let stagedManifest: unknown
+
+      const collectFiles = (dir: string, base: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const rel = base ? `${base}/${entry.name}` : entry.name
+          if (entry.isDirectory()) {
+            collectFiles(path.join(dir, entry.name), rel)
+          } else {
+            stagedFiles.push(rel)
+            if (rel === 'package.json') {
+              stagedManifest = JSON.parse(fs.readFileSync(path.join(dir, entry.name), 'utf8'))
+            }
+          }
+        }
+      }
+
+      // 1. Success path: verify staged contents have zero .env* files and staging is removed
+      const result = pkgScript.buildCloudzyroBackendZip({
+        tempDir: tmpRoot,
+        sourceRoot,
+        stageDir,
+        zipPath,
+        archiveRunner: (targetZip: string, sourceStage: string) => {
+          collectFiles(sourceStage, '')
+          fs.writeFileSync(targetZip, 'stub-zip-payload')
+        },
+      })
+      assert.ok(result.size > 0)
+      assert.equal(fs.existsSync(stageDir), false, 'Staging directory must be deleted after success')
+
+      const forbiddenEntries = stagedFiles.filter(
+        (entry) =>
+          /(^|\/)\.env/i.test(entry) || entry.toLowerCase().includes('.vault-runtime.env'),
+      )
+      assert.deepEqual(forbiddenEntries, [], `Staged archive must not contain env files: ${forbiddenEntries.join(', ')}`)
+      assert.ok(stagedFiles.includes('package.json'))
+      assert.ok(stagedFiles.includes('server.ts'))
+      assert.ok(stagedFiles.includes('api/bolu-chat.ts'))
+      assert.ok(stagedFiles.includes('src/lib/ai-assistant/connection-vault.ts'))
+      assert.ok(stagedFiles.includes('public/index.html'))
+      assert.deepEqual(stagedManifest, backendManifest)
+
+      // 2. Failure path: simulated archive error preserves original error and removes staging
+      const failStageDir = path.join(tmpRoot, 'cloudzyro-stage-fail')
+      const failZipPath = path.join(tmpRoot, 'fail.zip')
+      assert.throws(
+        () =>
+          pkgScript.buildCloudzyroBackendZip({
+            tempDir: tmpRoot,
+            sourceRoot,
+            stageDir: failStageDir,
+            zipPath: failZipPath,
+            archiveRunner: () => {
+              throw new Error('simulated tar failure')
+            },
+          }),
+        /simulated tar failure/,
+      )
+      assert.equal(fs.existsSync(failStageDir), false, 'Staging directory must be deleted after failure')
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('does not follow benign-named symlinks to environment files inside or outside source', () => {
+    const pkgScript = require('../../../scripts/build-cloudzyro-backend-zip.cjs') as {
+      copyDir: (source: string, destination: string) => void
+    }
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bolu-pkg-symlink-'))
+    try {
+      const sourceRoot = path.join(tmpRoot, 'source')
+      fs.mkdirSync(sourceRoot, { recursive: true })
+      const destination = path.join(tmpRoot, 'staged')
+      fs.writeFileSync(path.join(sourceRoot, 'regular.ts'), 'export {}')
+      const inTreeEnv = path.join(sourceRoot, '.env.local')
+      const outsideEnv = path.join(tmpRoot, '.env.outside')
+      fs.writeFileSync(inTreeEnv, 'fixture=value')
+      fs.writeFileSync(outsideEnv, 'fixture=value')
+      const inTreeLink = path.join(sourceRoot, 'settings.txt')
+      const outsideLink = path.join(sourceRoot, 'external-settings.txt')
+      let needsSyntheticDirents = false
+
+      try {
+        fs.symlinkSync(inTreeEnv, inTreeLink, 'file')
+        fs.symlinkSync(outsideEnv, outsideLink, 'file')
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(code ?? '')) throw error
+        needsSyntheticDirents = true
+      }
+
+      if (needsSyntheticDirents) {
+        const originalReadDir = fs.readdirSync
+        const linkEntries = [inTreeLink, outsideLink].map((linkPath) => ({
+          name: path.basename(linkPath),
+          isDirectory: () => false,
+          isFile: () => false,
+          isSymbolicLink: () => true,
+        })) as unknown as fs.Dirent[]
+        ;(fs as any).readdirSync = (directory: fs.PathLike, options?: unknown) => {
+          const entries = originalReadDir(directory as any, options as any)
+          return path.resolve(String(directory)) === path.resolve(sourceRoot) && (options as any)?.withFileTypes
+            ? [...entries, ...linkEntries]
+            : entries
+        }
+        try {
+          pkgScript.copyDir(sourceRoot, destination)
+        } finally {
+          ;(fs as any).readdirSync = originalReadDir
+        }
+      } else {
+        pkgScript.copyDir(sourceRoot, destination)
+      }
+
+      assert.equal(fs.existsSync(path.join(destination, 'regular.ts')), true)
+      assert.equal(fs.existsSync(path.join(destination, 'settings.txt')), false)
+      assert.equal(fs.existsSync(path.join(destination, 'external-settings.txt')), false)
+      assert.equal(fs.existsSync(path.join(destination, '.env.local')), false)
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
   })
 })

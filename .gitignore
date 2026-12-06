@@ -14,6 +14,8 @@ dist-ssr
 .env
 .env.*
 !.env.example
+.vault-runtime.env
+*.vault-runtime.env
 
 # Editor directories and files
 .vscode/*
