@@ -39,3 +39,6 @@ android/app/*.keystore
 android/app/*.jks
 bigdrops-*.keystore
 bigdrops-*.jks
+
+# Visual regression run artifacts (baselines are tracked)
+src/tests/visual/output/

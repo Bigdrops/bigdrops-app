@@ -9,6 +9,8 @@
     "dev": "vite",
     "build": "cross-env NODE_OPTIONS=--max-old-space-size=8192 vite build",
     "test": "node --experimental-loader ./src/tests/resolve-alias.js --test \"src/tests/critical/*.test.js\"",
+    "test:visual": "node src/tests/visual/visual-regression.mjs",
+    "test:visual:update": "node src/tests/visual/visual-regression.mjs --update",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "preview": "vite preview",
