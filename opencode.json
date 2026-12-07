@@ -3,5 +3,12 @@
   "plugin": [
     "@dietrichgebert/ponytail"
   ],
-  "snapshot": false
+  "snapshot": false,
+  "mcp": {
+    "cloudzyro": {
+      "type": "remote",
+      "url": "https://api.cloudzyro.com/mcp",
+      "enabled": true
+    }
+  }
 }

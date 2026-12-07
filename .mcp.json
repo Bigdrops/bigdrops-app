@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "cloudzyro": {
+      "type": "http",
+      "url": "https://api.cloudzyro.com/mcp"
+    }
+  }
+}
