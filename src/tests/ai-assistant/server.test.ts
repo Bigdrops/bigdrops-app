@@ -5,6 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { initializeEnvironment, router, unquoteEnvValue, withCors } from '../../../server'
 import {
+  handleCreate as createProviderConnection,
+  handleDiscover as discoverProviderModels,
   OPTIONS as providerOptions,
   GET as providerGet,
   POST as providerPost,
@@ -53,6 +55,145 @@ function createCloudzyroFixture(root: string): void {
 }
 
 describe('server.ts — Bun HTTP Server Router & CORS', () => {
+  it('auto-discovers and saves the first listed model when a new connection has no model', async () => {
+    const originalFetch = globalThis.fetch
+    const savedModels: string[] = []
+    const postedModels: string[] = []
+    let requestCount = 0
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestCount++
+      const url = String(input)
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({ data: [{ id: 'fixture-first-model' }, { id: 'fixture-second-model' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      assert.equal(url, 'https://1.1.1.1/v1/chat/completions')
+      assert.equal(init?.method, 'POST')
+      postedModels.push(JSON.parse(String(init?.body)).model)
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    try {
+      const response = await createProviderConnection({} as never, 'fixture-user', {
+        providerId: 'custom',
+        name: 'Fixture connection',
+        baseUrl: 'https://1.1.1.1/v1',
+        protocol: 'openai',
+        authScheme: 'bearer',
+        apiKey: 'fixture-api-key',
+        model: '',
+      }, {
+        listConnections: async () => [],
+        deriveMasterKey: () => Buffer.alloc(32),
+        createConnection: async (_client, input) => {
+          savedModels.push(input.model)
+          return { id: 'fixture-connection' } as never
+        },
+        audit: async () => {},
+      })
+      const payload = (await response.json()) as { ok: boolean; message: string }
+
+      assert.equal(response.status, 200)
+      assert.equal(requestCount, 2)
+      assert.deepEqual(postedModels, ['fixture-first-model'])
+      assert.deepEqual(savedModels, ['fixture-first-model'])
+      assert.match(payload.message, /fixture-first-model/)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('does not save a new connection when the auto-selected model test fails', async () => {
+    const originalFetch = globalThis.fetch
+    const savedModels: string[] = []
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/models')) {
+        return new Response(JSON.stringify({ data: [{ id: 'fixture-model' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ error: { message: 'Fixture provider authorization failure.' } }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    try {
+      const response = await createProviderConnection({} as never, 'fixture-user', {
+        providerId: 'custom',
+        name: 'Fixture connection',
+        baseUrl: 'https://1.1.1.1/v1',
+        protocol: 'openai',
+        authScheme: 'bearer',
+        apiKey: 'fixture-api-key',
+        model: '',
+      }, {
+        listConnections: async () => [],
+        deriveMasterKey: () => Buffer.alloc(32),
+        createConnection: async (_client, input) => {
+          savedModels.push(input.model)
+          return { id: 'fixture-connection' } as never
+        },
+        audit: async () => {},
+      })
+      const payload = (await response.json()) as { error: string }
+
+      assert.equal(response.status, 400)
+      assert.match(payload.error, /Fixture provider authorization failure/)
+      assert.deepEqual(savedModels, [])
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  it('provider model discovery requests the model list without an inline model identifier', async () => {
+    const originalFetch = globalThis.fetch
+    let requestedUrl = ''
+    let requestedMethod = ''
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestedUrl = String(input)
+      requestedMethod = init?.method ?? 'GET'
+      return new Response(JSON.stringify({ data: [{ id: 'fixture-model' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    try {
+      const response = await discoverProviderModels({} as never, {
+        providerId: 'custom',
+        baseUrl: 'https://1.1.1.1/v1',
+        protocol: 'openai',
+        authScheme: 'bearer',
+        apiKey: 'fixture-api-key',
+        model: '',
+      })
+      const payload = (await response.json()) as {
+        ok: boolean
+        models: Array<{ id: string }>
+        diagnostics: { message: string }
+      }
+
+      assert.equal(response.status, 200)
+      assert.equal(requestedUrl, 'https://1.1.1.1/v1/models')
+      assert.equal(requestedMethod, 'GET')
+      assert.equal(payload.ok, true)
+      assert.deepEqual(payload.models.map((model) => model.id), ['fixture-model'])
+      assert.doesNotMatch(payload.diagnostics.message, /model identifier required/i)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   it('handles OPTIONS preflight with 204 and universal CORS headers', async () => {
     const req = new Request('http://localhost:8080/api/bolu-chat', {
       method: 'OPTIONS',

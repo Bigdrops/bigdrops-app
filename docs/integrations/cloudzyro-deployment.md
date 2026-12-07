@@ -137,37 +137,18 @@ bun run typecheck
 bun test src/tests/ai-assistant/server.test.ts
 ```
 
-### 4.4 Connecting an AI Tool to the Cloudzyro MCP Server
+### 4.4 Deploying via Cloudzyro MCP
 
-`REFERENCE`: Cloudzyro publishes a remote MCP server at `https://api.cloudzyro.com/mcp`. Any AI tool that supports remote MCP servers with sign-in can deploy to Cloudzyro through this server.
+Deploy with the Cloudzyro MCP tools. Use the MCP tools whenever they are available in the session.
 
-To add the server to Codex:
+1. **Connect once:** the MCP server is `https://api.cloudzyro.com/mcp`. The first connection opens a browser sign-in. Approve it once; the token is stored and reused.
+2. **Refresh if expired:** if the token has expired, reconnect the MCP server in your AI tool. Do not edit token files by hand. Freebuff Desktop reads its MCP servers from `C:\Users\DELL\.agents\mcp.json`, where `cloudzyro` is registered as `{ "type": "http", "url": "https://api.cloudzyro.com/mcp" }`; restart Freebuff to pick up a change.
+3. **Upload:** call `get_upload_link` with `{ "site": "bourxe-api" }`, then `PUT` the ZIP with `Content-Type: application/zip`.
+4. **Deploy:** call `deploy_upload` with `{ "site": "bourxe-api", "upload_id": "<id>", "message": "<short change summary>" }`.
+5. **Confirm:** poll `get_deployment` with `{ "site": "bourxe-api", "version": <N> }` until the status is `Live now`. Confirm the new version is live and the previous version is not.
+6. **Verify:** check `https://bourxe-api.cloudzyro.app/health` returns `200` with `status: "ok"`.
 
-1. Run this command in a terminal:
-
-   ```bash
-   codex mcp add cloudzyro --url https://api.cloudzyro.com/mcp
-   ```
-
-   The Codex app and the IDE extension share these settings. You can also add the server in the app: open Settings, then MCP servers, then Add server. Choose Streamable HTTP and paste the address.
-
-2. Sign in:
-
-   ```bash
-   codex mcp login cloudzyro
-   ```
-
-   Your browser opens. In the app or the extension, select Authenticate. Sign in to Cloudzyro, choose this workspace, and select Allow.
-
-3. Open Codex in the site folder and write this prompt: `Put this site online with Cloudzyro.`
-
-To add the server to another AI tool:
-
-1. Add a remote MCP server in the tool's MCP settings. Use Streamable HTTP (some tools name it HTTP) and the address `https://api.cloudzyro.com/mcp`.
-2. Sign in when the tool asks. No keys are necessary. Sign in to Cloudzyro in your browser, choose this workspace, and select Allow.
-3. Write this prompt: `Put this site online with Cloudzyro.`
-
-AI tools sometimes rename their settings. If a step does not match your tool, add the same address in the MCP settings and sign in when the tool asks. For support, send email to `support@cloudzyro.com`.
+The start command comes from the `start` script in the uploaded `package.json` (`bun run server`). It is not set in the console.
 
 ### 4.5 Uploading and Deploying via Cloudzyro MCP / Upload API
 
