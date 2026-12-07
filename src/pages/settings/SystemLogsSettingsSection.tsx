@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Copy,
   Download,
@@ -7,61 +7,100 @@ import {
   Trash2,
   Search,
   CheckCircle2,
-  AlertCircle,
-  FileText,
-  Clock,
   Terminal,
+  Archive,
+  ArchiveRestore,
+  Share,
+  FileSpreadsheet,
 } from 'lucide-react'
 import { errorRegistry, type ErrorRegistryEntry } from '@/lib/errorRegistry'
 import { feedback } from '@/lib/feedback'
+import { useSystemLogUrlState } from '@/hooks/useSystemLogUrlState'
+import SystemLogCard from './SystemLogCard'
+import SystemLogPager from './SystemLogPager'
+import {
+  clampPage,
+  getPageCount,
+  getPageItems,
+} from './systemLogPagination'
 
 const DEVELOPER_EMAIL = 'jaiyewisdom@gmail.com'
 const DEVELOPER_WHATSAPP = 'https://wa.me/2348150240192'
+const UNDO_TOAST_DURATION = 6000
+
+// RFC 4180 quoting, with a leading apostrophe for values a spreadsheet would
+// otherwise evaluate as a formula (CSV injection).
+const csvCell = (value: string) => {
+  const guarded = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  return `"${guarded.replace(/"/g, '""')}"`
+}
 
 export default function SystemLogsSettingsSection() {
   const [logs, setLogs] = useState<ErrorRegistryEntry[]>([])
-  const [query, setQuery] = useState('')
+  const [archivedLogs, setArchivedLogs] = useState<ErrorRegistryEntry[]>([])
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [page, setPage] = useState(1)
+  const feedTopRef = useRef<HTMLDivElement>(null)
+  // View + search live in the URL so reload, Back/Forward and shared links
+  // restore them; `?section=system-logs` from Settings routing is preserved.
+  const { view, query, setView, setQuery } = useSystemLogUrlState()
 
   useEffect(() => {
-    return errorRegistry.subscribe((entries) => {
-      setLogs(entries)
-    })
+    const unsubscribeActive = errorRegistry.subscribe((entries) => setLogs(entries))
+    const unsubscribeArchive = errorRegistry.subscribeArchive((entries) => setArchivedLogs(entries))
+    return () => {
+      unsubscribeActive()
+      unsubscribeArchive()
+    }
   }, [])
 
+  const currentLogs = view === 'active' ? logs : archivedLogs
+
   const filteredLogs = useMemo(() => {
-    if (!query.trim()) return logs
+    if (!query.trim()) return currentLogs
     const q = query.toLowerCase()
-    return logs.filter(
+    return currentLogs.filter(
       (entry) =>
         entry.title.toLowerCase().includes(q) ||
         entry.diagnostic.toLowerCase().includes(q) ||
         entry.route.toLowerCase().includes(q) ||
         entry.id.toLowerCase().includes(q),
     )
-  }, [logs, query])
+  }, [currentLogs, query])
 
-  const formatTimestamp = (ts: number) => {
-    return new Date(ts).toLocaleString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    })
+  const pageCount = getPageCount(filteredLogs.length)
+  const currentPage = clampPage(page, filteredLogs.length)
+  const pageLogs = getPageItems(filteredLogs, currentPage)
+
+  // Clamp when archiving/restoring shrinks the list, and reset on view or
+  // search changes (including Back/Forward, since both live in the URL).
+  useEffect(() => {
+    setPage((previous) => clampPage(previous, filteredLogs.length))
+  }, [filteredLogs.length])
+  useEffect(() => {
+    setPage(1)
+  }, [view, query])
+
+  const goToPage = (next: number) => {
+    const target = clampPage(next, filteredLogs.length)
+    if (target === currentPage) return
+    setPage(target)
+    setExpandedId(null)
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    feedTopRef.current?.scrollIntoView({ behavior, block: 'start' })
   }
+
+  const buildExportPayload = () => ({
+    exportedAt: new Date().toISOString(),
+    platform: typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown',
+    totalErrors: currentLogs.length,
+    logs: currentLogs,
+  })
 
   const handleCopyAll = async () => {
     try {
-      const payload = {
-        exportedAt: new Date().toISOString(),
-        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown',
-        totalErrors: logs.length,
-        logs,
-      }
-      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2))
+      await navigator.clipboard.writeText(JSON.stringify(buildExportPayload(), null, 2))
       feedback.success('Diagnostic logs copied to clipboard')
     } catch {
       feedback.error('Could not copy logs to clipboard')
@@ -81,13 +120,7 @@ export default function SystemLogsSettingsSection() {
 
   const handleDownload = () => {
     try {
-      const payload = {
-        exportedAt: new Date().toISOString(),
-        platform: typeof navigator !== 'undefined' ? navigator.userAgent : 'Unknown',
-        totalErrors: logs.length,
-        logs,
-      }
-      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(payload, null, 2))
+      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(buildExportPayload(), null, 2))
       const downloadAnchor = document.createElement('a')
       const dateStr = new Date().toISOString().slice(0, 10)
       downloadAnchor.setAttribute('href', dataStr)
@@ -102,9 +135,9 @@ export default function SystemLogsSettingsSection() {
   }
 
   const buildDiagnosticSummary = () => {
-    const recent = logs.slice(0, 5)
+    const recent = currentLogs.slice(0, 5)
     let summary = `BOUXRE Diagnostic Report (${new Date().toLocaleString()})\n`
-    summary += `Total logged events: ${logs.length}\n`
+    summary += `Total logged events: ${currentLogs.length}\n`
     summary += `Platform: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'N/A'}\n\n`
     summary += 'Recent Events:\n'
     recent.forEach((item, idx) => {
@@ -132,9 +165,107 @@ export default function SystemLogsSettingsSection() {
     window.open(`${DEVELOPER_WHATSAPP}?text=${text}`, '_blank')
   }
 
-  const handleClear = () => {
-    errorRegistry.clear()
-    feedback.success('Diagnostic logs cleared')
+  const handleCSVExport = () => {
+    if (currentLogs.length === 0) {
+      feedback.error('Nothing to export - no logs recorded')
+      return
+    }
+    try {
+      const headers = ['ID', 'Title', 'Route', 'Timestamp', 'Diagnostic']
+      const rows = currentLogs.map((entry) => [
+        entry.id,
+        entry.title,
+        entry.route,
+        new Date(entry.timestamp).toISOString(),
+        entry.diagnostic ? entry.diagnostic.slice(0, 200) : '',
+      ])
+      const csv = [headers, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')
+      // BOM so Excel opens the UTF-8 file without mangling accents.
+      const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.setAttribute('href', url)
+      anchor.setAttribute('download', 'bouxre-diagnostic-logs-' + new Date().toISOString().slice(0, 10) + '.csv')
+      document.body.appendChild(anchor)
+      anchor.click()
+      document.body.removeChild(anchor)
+      URL.revokeObjectURL(url)
+      feedback.success('Exported ' + currentLogs.length + ' logs as CSV')
+    } catch {
+      feedback.error('Failed to export logs as CSV')
+    }
+  }
+
+  const handleShareLogs = async () => {
+    if (currentLogs.length === 0) {
+      feedback.error('Nothing to share - no logs recorded')
+      return
+    }
+    const json = JSON.stringify(buildExportPayload(), null, 2)
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: 'BOUXRE Diagnostic Logs',
+          text: json,
+        })
+      } else {
+        await navigator.clipboard.writeText(json)
+        feedback.success('Logs copied to clipboard for sharing')
+      }
+    } catch (error) {
+      // The user dismissing the native share sheet is not a failure.
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      feedback.error('Failed to share logs')
+    }
+  }
+
+  const archiveEntries = (ids: string[]) => {
+    const moved = errorRegistry.archive(ids)
+    if (moved > 0) {
+      feedback.success(
+        'Archived ' + moved + ' log' + (moved === 1 ? '' : 's'),
+        {
+          duration: UNDO_TOAST_DURATION,
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              restoreEntries(ids)
+            },
+          },
+          icon: <ArchiveRestore className='size-3.5' />,
+        }
+      )
+    }
+  }
+
+  const restoreEntries = (ids: string[]) => {
+    const restored = errorRegistry.restore(ids)
+    if (restored > 0) {
+      feedback.success(
+        'Restored ' + restored + ' log' + (restored === 1 ? '' : 's') + ' to the active list',
+        {
+          duration: UNDO_TOAST_DURATION,
+          action: {
+            label: 'Undo',
+            onClick: () => {
+              archiveEntries(ids)
+            },
+          },
+          icon: <Archive className='size-3.5' />,
+        }
+      )
+    }
+  }
+
+  const deleteArchivedEntries = () => {
+    const count = archivedLogs.length
+    if (count === 0) return
+    const confirmed = window.confirm(
+      'Permanently delete ' + count + ' archived log' + (count === 1 ? '' : 's') + '? This cannot be undone.'
+    )
+    if (!confirmed) return
+    const removed = errorRegistry.deleteArchived()
+    feedback.success('Permanently deleted ' + removed + ' log' + (removed === 1 ? '' : 's'))
   }
 
   return (
@@ -148,9 +279,13 @@ export default function SystemLogsSettingsSection() {
           <div>
             <h2 className="text-base font-bold text-bd-text">System Diagnostic Logs</h2>
             <p className="text-xs text-bd-text-muted">
-              {logs.length === 0
-                ? 'No errors recorded. Your system is running smoothly.'
-                : `${logs.length} error event${logs.length === 1 ? '' : 's'} recorded in this browser session.`}
+              {view === 'active'
+                ? logs.length === 0
+                  ? 'No errors recorded. Your system is running smoothly.'
+                  : `${logs.length} error event${logs.length === 1 ? '' : 's'} recorded in this browser session.`
+                : archivedLogs.length === 0
+                  ? 'No archived logs.'
+                  : `${archivedLogs.length} archived log${archivedLogs.length === 1 ? '' : 's'} kept in this browser.`}
             </p>
           </div>
         </div>
@@ -159,8 +294,8 @@ export default function SystemLogsSettingsSection() {
           <button
             type="button"
             onClick={handleCopyAll}
-            disabled={logs.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-bd-border bg-bd-surface px-3 py-1.5 text-xs font-semibold text-bd-text shadow-sm transition hover:bg-muted active:scale-95 disabled:pointer-events-none disabled:opacity-40"
+            disabled={currentLogs.length === 0}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-bd-border bg-bd-surface px-3 py-1.5 text-xs font-semibold text-bd-text shadow-sm transition hover:bg-muted active:scale-95 disabled:pointer-events-none disabled:opacity-40"
           >
             <Copy className="size-3.5" />
             Copy All
@@ -168,65 +303,154 @@ export default function SystemLogsSettingsSection() {
           <button
             type="button"
             onClick={handleDownload}
-            disabled={logs.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-bd-border bg-bd-surface px-3 py-1.5 text-xs font-semibold text-bd-text shadow-sm transition hover:bg-muted active:scale-95 disabled:pointer-events-none disabled:opacity-40"
+            disabled={currentLogs.length === 0}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-bd-border bg-bd-surface px-3 py-1.5 text-xs font-semibold text-bd-text shadow-sm transition hover:bg-muted active:scale-95 disabled:pointer-events-none disabled:opacity-40"
           >
             <Download className="size-3.5" />
             Download
           </button>
-          <button
-            type="button"
-            onClick={handleClear}
-            disabled={logs.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/20 bg-destructive/10 px-3 py-1.5 text-xs font-semibold text-destructive transition hover:bg-destructive/20 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
-          >
-            <Trash2 className="size-3.5" />
-            Clear
-          </button>
+          {view === 'active' ? (
+            <button
+              type="button"
+              onClick={() => archiveEntries(logs.map((entry) => entry.id))}
+              disabled={logs.length === 0}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-bd-border bg-bd-surface px-3 py-1.5 text-xs font-semibold text-bd-text shadow-sm transition hover:bg-muted active:scale-95 disabled:pointer-events-none disabled:opacity-40"
+            >
+              <Archive className="size-3.5" />
+              Archive All
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => restoreEntries(archivedLogs.map((entry) => entry.id))}
+                disabled={archivedLogs.length === 0}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-bd-border bg-bd-surface px-3 py-1.5 text-xs font-semibold text-bd-text shadow-sm transition hover:bg-muted active:scale-95 disabled:pointer-events-none disabled:opacity-40"
+              >
+                <ArchiveRestore className="size-3.5" />
+                Restore All
+              </button>
+              <button
+                type="button"
+                onClick={deleteArchivedEntries}
+                disabled={archivedLogs.length === 0}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-destructive/20 bg-destructive/10 px-3 py-1.5 text-xs font-semibold text-destructive transition hover:bg-destructive/20 active:scale-95 disabled:pointer-events-none disabled:opacity-40"
+              >
+                <Trash2 className="size-3.5" />
+                Delete All
+              </button>
+            </>
+          )}
         </div>
       </div>
 
       {/* Developer Export Quick Actions */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
         <button
           type="button"
           onClick={handleEmailSupport}
-          disabled={logs.length === 0}
-          className="flex items-center justify-between rounded-xl border border-bd-border bg-bd-surface p-4 text-left transition hover:border-primary/50 hover:bg-muted/40 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-40"
+          disabled={currentLogs.length === 0}
+          className="flex items-center justify-between gap-3 rounded-xl border border-bd-border bg-bd-surface p-4 text-left transition hover:border-primary/50 hover:bg-muted/40 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-40"
         >
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-bd-status-info-bg text-bd-status-info-text">
-              <Mail className="size-4.5" />
+              <Mail className="size-4" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-xs font-bold text-bd-text">Email Support Report</div>
-              <div className="text-[11px] text-bd-text-muted">{DEVELOPER_EMAIL}</div>
+              <div className="truncate text-[11px] text-bd-text-muted">{DEVELOPER_EMAIL}</div>
             </div>
           </div>
-          <span className="text-xs font-semibold text-primary">Send &rarr;</span>
+          <span className="shrink-0 text-xs font-semibold text-primary">Send &rarr;</span>
         </button>
 
         <button
           type="button"
           onClick={handleWhatsAppSupport}
-          disabled={logs.length === 0}
-          className="flex items-center justify-between rounded-xl border border-bd-border bg-bd-surface p-4 text-left transition hover:border-emerald-500/50 hover:bg-muted/40 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-40"
+          disabled={currentLogs.length === 0}
+          className="flex items-center justify-between gap-3 rounded-xl border border-bd-border bg-bd-surface p-4 text-left transition hover:border-emerald-500/50 hover:bg-muted/40 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-40"
         >
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-bd-status-success-bg text-bd-status-success-text">
-              <MessageCircle className="size-4.5" />
+              <MessageCircle className="size-4" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-xs font-bold text-bd-text">WhatsApp Developer Support</div>
-              <div className="text-[11px] text-bd-text-muted">+234 815 024 0192</div>
+              <div className="truncate text-[11px] text-bd-text-muted">+234 815 024 0192</div>
             </div>
           </div>
-          <span className="text-xs font-semibold text-bd-status-success-text">Chat &rarr;</span>
+          <span className="shrink-0 text-xs font-semibold text-bd-status-success-text">Chat &rarr;</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleCSVExport}
+          disabled={currentLogs.length === 0}
+          className="flex items-center justify-between gap-3 rounded-xl border border-bd-border bg-bd-surface p-4 text-left transition hover:border-primary/50 hover:bg-muted/40 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-40"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+              <FileSpreadsheet className="size-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-bd-text">Export as CSV</div>
+              <div className="truncate text-[11px] text-bd-text-muted">Spreadsheet-ready</div>
+            </div>
+          </div>
+          <span className="shrink-0 text-xs font-semibold text-primary">Export &rarr;</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleShareLogs}
+          disabled={currentLogs.length === 0}
+          className="flex items-center justify-between gap-3 rounded-xl border border-bd-border bg-bd-surface p-4 text-left transition hover:border-primary/50 hover:bg-muted/40 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-40"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-bd-status-warning-bg text-bd-status-warning-text">
+              <Share className="size-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-bd-text">Share Logs</div>
+              <div className="truncate text-[11px] text-bd-text-muted">Share sheet or clipboard</div>
+            </div>
+          </div>
+          <span className="shrink-0 text-xs font-semibold text-primary">Share &rarr;</span>
         </button>
       </div>
 
+      {/* View Toggle */}
+      <div
+        role="group"
+        aria-label="Log view"
+        className="inline-flex w-full rounded-lg border border-bd-border bg-muted/40 p-1 sm:w-auto"
+      >
+        {(['active', 'archived'] as const).map((option) => {
+          const selected = view === option
+          const count = option === 'active' ? logs.length : archivedLogs.length
+          return (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => {
+                setView(option)
+                setExpandedId(null)
+              }}
+              className={`inline-flex min-h-[44px] flex-1 items-center justify-center rounded-md px-3 py-1.5 text-xs font-semibold capitalize transition sm:flex-none ${
+                selected
+                  ? 'bg-bd-surface text-bd-text shadow-sm'
+                  : 'text-bd-text-muted hover:text-bd-text'
+              }`}
+            >
+              {option} ({count})
+            </button>
+          )
+        })}
+      </div>
+
       {/* Search Bar */}
-      {logs.length > 0 && (
+      {currentLogs.length > 0 && (
         <div className="relative">
           <Search className="absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-bd-text-muted" />
           <input
@@ -244,81 +468,50 @@ export default function SystemLogsSettingsSection() {
         <div className="rounded-xl border border-dashed border-bd-border p-8 text-center">
           <CheckCircle2 className="mx-auto size-8 text-emerald-500/70" />
           <p className="mt-2 text-xs font-semibold text-bd-text">
-            {logs.length === 0 ? 'No diagnostic issues logged' : 'No logs match your search'}
+            {currentLogs.length === 0
+              ? view === 'active'
+                ? 'No diagnostic issues logged'
+                : 'No archived logs'
+              : 'No logs match your search'}
           </p>
           <p className="mt-1 text-[11px] text-bd-text-muted">
-            {logs.length === 0
-              ? 'When validation errors or network failures happen, detailed traces will appear here.'
+            {currentLogs.length === 0
+              ? view === 'active'
+                ? 'When validation errors or network failures happen, detailed traces will appear here.'
+                : 'Archived logs stay here until you restore or permanently delete them.'
               : 'Try clearing your search query to see all logged records.'}
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
-          {filteredLogs.map((entry) => {
-            const isExpanded = expandedId === entry.id
-            const isCopied = copiedId === entry.id
-
-            return (
-              <div
+        <>
+          <div ref={feedTopRef} className="scroll-mt-4 space-y-3">
+            {pageLogs.map((entry, index) => (
+              <SystemLogCard
                 key={entry.id}
-                className="overflow-hidden rounded-xl border border-bd-border bg-bd-surface transition hover:border-bd-border/80"
-              >
-                <div className="flex items-start justify-between gap-3 p-3.5 sm:p-4">
-                  <div className="flex min-w-0 flex-1 items-start gap-3">
-                    <div className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-bd-status-danger-bg text-bd-status-danger-text">
-                      <AlertCircle className="size-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[10px] font-bold text-bd-text-muted bg-muted/60 px-1.5 py-0.5 rounded">
-                          {entry.id}
-                        </span>
-                        <span className="text-[11px] font-semibold text-bd-text-muted">
-                          {entry.route}
-                        </span>
-                        <span className="text-[10px] text-bd-text-muted/70">
-                          {formatTimestamp(entry.timestamp)}
-                        </span>
-                      </div>
-                      <h4 className="mt-1 text-xs font-bold text-bd-text">{entry.title}</h4>
-                    </div>
-                  </div>
+                entry={entry}
+                view={view}
+                isExpanded={expandedId === entry.id}
+                isCopied={copiedId === entry.id}
+                deferred={index >= 4}
+                onCopy={() => handleCopyEntry(entry)}
+                onArchiveToggle={() =>
+                  view === 'active' ? archiveEntries([entry.id]) : restoreEntries([entry.id])
+                }
+                onToggleDetails={() => setExpandedId(expandedId === entry.id ? null : entry.id)}
+              />
+            ))}
+          </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => handleCopyEntry(entry)}
-                      title="Copy error details"
-                      className="rounded-lg p-1.5 text-bd-text-muted hover:bg-muted hover:text-bd-text transition active:scale-95"
-                    >
-                      {isCopied ? <CheckCircle2 className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setExpandedId(isExpanded ? null : entry.id)}
-                      className="rounded-lg px-2 py-1 text-[11px] font-semibold text-primary hover:bg-primary/10 transition"
-                    >
-                      {isExpanded ? 'Hide' : 'Details'}
-                    </button>
-                  </div>
-                </div>
-
-                {isExpanded && entry.diagnostic && (
-                  <div className="border-t border-bd-border bg-muted/30 p-3 sm:p-4">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-bd-text-muted">
-                        Diagnostic Trace
-                      </span>
-                    </div>
-                    <pre className="overflow-x-auto rounded-lg bg-black/80 p-3 font-mono text-[11px] leading-relaxed text-zinc-100">
-                      {entry.diagnostic}
-                    </pre>
-                  </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
+          {pageCount > 1 && (
+            <SystemLogPager
+              page={currentPage}
+              pageCount={pageCount}
+              totalItems={filteredLogs.length}
+              view={view}
+              onPageChange={goToPage}
+            />
+          )}
+        </>
       )}
     </div>
   )
