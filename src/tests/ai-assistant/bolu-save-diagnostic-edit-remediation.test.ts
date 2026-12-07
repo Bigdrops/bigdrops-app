@@ -27,8 +27,8 @@ describe('Diagnostic preservation and secret redaction', () => {
     const rawError =
       'Failed connecting postgresql://postgres:superSecretPass123@db.supabase.co:5432/postgres ' +
       'with Bearer someAuthToken12345 ' +
-      'session eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.s3cr3t ' +
-      'using key sk-1234567890abcdef1234567890abcdef and vault_key=myMasterVaultKey999'
+      'session eyJtestheader1234567890.eyJtestpayload1234567890.signatureplaceholder ' +
+      'using key sk-testkeyREDACTED123456 and vault_key=myMasterVaultKey999'
 
     const sanitized = sanitizeDiagnostic(rawError)
 
@@ -36,9 +36,9 @@ describe('Diagnostic preservation and secret redaction', () => {
     assert.ok(sanitized.includes('postgres://[REDACTED]@'))
     assert.ok(!sanitized.includes('someAuthToken12345'))
     assert.ok(sanitized.includes('Bearer [REDACTED]'))
-    assert.ok(!sanitized.includes('sk-1234567890abcdef1234567890abcdef'))
+    assert.ok(!sanitized.includes('sk-testkeyREDACTED123456'))
     assert.ok(sanitized.includes('[REDACTED_KEY]'))
-    assert.ok(!sanitized.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'))
+    assert.ok(!sanitized.includes('eyJtestheader'))
     assert.ok(sanitized.includes('[REDACTED_JWT]'))
     assert.ok(!sanitized.includes('myMasterVaultKey999'))
   })

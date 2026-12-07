@@ -49,7 +49,7 @@ const sampleInput = {
         qty: 1,
         unit: 'kit',
         condition: null,
-        custom_data: { part_no: 'GSK-001' },
+        custom_data: { part_no: 'GASKET-TEST-001' },
       },
     ],
   },

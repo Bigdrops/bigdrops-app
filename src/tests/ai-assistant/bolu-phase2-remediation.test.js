@@ -64,7 +64,7 @@ test('Policy Router: Approves all verified providers and rejects unknown provide
   assert.notEqual(unknownPolicy.allowedProviders[0], 'unverified-rogue-ai')
 })
 
-test('Policy Router: Enforces task-to-model mapping for every approved provider', () => {
+test('Policy Router: Enforces task-test-key mapping for every approved provider', () => {
   for (const entry of PROVIDER_CATALOGUE) {
     const policy = resolveRoutingPolicy({
       userId: 'test-user',

@@ -26,9 +26,9 @@ import {
 import { claimEligibleConnection } from '../../lib/ai-assistant/routing/bolu-account-pool'
 
 describe('Bolu Operational Activation Corrections Suite', () => {
-  const serviceRoleKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.dummy-service-role-test-key-2026'
-  const hexDedicatedKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
-  const sampleSecret = 'rc-prod-enterprise-key-secret-9988'
+  const serviceRoleKey = 'test-session-REDACTED.dummy-service-role-test-key-2026'
+  const hexDedicatedKey = 'test-value-REDACTED'
+  const sampleSecret = 'test-value-REDACTED'
 
   // =========================================================================
   // B. Encryption-Key Transition & Legacy Compatibility
@@ -96,7 +96,7 @@ describe('Bolu Operational Activation Corrections Suite', () => {
 
       // Completely different keys in environment
       const badEnv = {
-        BOLU_ENCRYPTION_KEY: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+        BOLU_ENCRYPTION_KEY: 'test-value-REDACTED',
         SUPABASE_SERVICE_ROLE_KEY: 'different-service-role-key',
       }
 
@@ -124,7 +124,7 @@ describe('Bolu Operational Activation Corrections Suite', () => {
 
       // Environment has valid service role key, but incorrect dedicated key
       const badDedicatedEnv = {
-        BOLU_ENCRYPTION_KEY: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+        BOLU_ENCRYPTION_KEY: 'test-value-REDACTED',
         SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey,
       }
 

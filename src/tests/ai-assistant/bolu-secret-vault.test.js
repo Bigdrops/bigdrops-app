@@ -20,20 +20,20 @@ describe('Bolu Secret Vault & Encryption Suite', () => {
 
   it('derives a 32-byte master key from BOLU_ENCRYPTION_KEY or SUPABASE_SERVICE_ROLE_KEY', () => {
     // 1. From 64-character hex key
-    const hexKey = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    const hexKey = 'test-value-REDACTED'
     const derivedHex = deriveMasterKey({ BOLU_ENCRYPTION_KEY: hexKey })
     expect(derivedHex.length).toBe(32)
     expect(derivedHex.toString('hex')).toBe(hexKey)
 
     // 2. From arbitrary passphrase string (hashed with SHA-256)
-    const passKey = 'super-secret-bouxre-passphrase-2026'
+    const passKey = 'test-value-REDACTED'
     const derivedPass = deriveMasterKey({ BOLU_ENCRYPTION_KEY: passKey })
     expect(derivedPass.length).toBe(32)
     const expectedHash = crypto.createHash('sha256').update(passKey).digest()
     expect(derivedPass.equals(expectedHash)).toBe(true)
 
     // 3. Fallback to SUPABASE_SERVICE_ROLE_KEY via HMAC
-    const serviceRoleKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.dummy-service-role'
+    const serviceRoleKey = 'test-session-REDACTED.dummy-service-role'
     const derivedService = deriveMasterKey({ SUPABASE_SERVICE_ROLE_KEY: serviceRoleKey })
     expect(derivedService.length).toBe(32)
 
@@ -89,7 +89,7 @@ describe('Bolu Secret Vault & Encryption Suite', () => {
 
   it('safely masks API keys for administrative UI display', () => {
     expect(maskApiKey(sampleAmdKey)).toBe('rc-••••••••••••7766')
-    expect(maskApiKey('sk-dummy-key-redacted')).toBe('sk-••••••••cted')
+    expect(maskApiKey('test-key-REDACTED')).toBe('sk-••••••••cted')
     expect(maskApiKey('short123')).toBe('••••23')
     expect(maskApiKey('')).toBe('')
   })
@@ -187,7 +187,7 @@ describe('Bolu Secret Vault & Encryption Suite', () => {
     }
 
     const envWithKey = {
-      BOLU_PROVIDER_API_KEY: 'sk-env-fallback-key',
+      BOLU_PROVIDER_API_KEY: 'test-key-REDACTED',
       BOLU_PROVIDER_MODEL: 'openrouter/fallback-model',
     }
 
@@ -218,7 +218,7 @@ describe('Bolu Secret Vault & Encryption Suite', () => {
       ? null
       : getBoluProviderConfig(envWithKey)
 
-    expect(resolvedFromEnv.apiKey).toBe('sk-env-fallback-key')
+    expect(resolvedFromEnv.apiKey).toBe('test-key-REDACTED')
     expect(resolvedFromEnv.model).toBe('openrouter/fallback-model')
 
     // Case 3: In-app null and no env key -> falls back to mock mode

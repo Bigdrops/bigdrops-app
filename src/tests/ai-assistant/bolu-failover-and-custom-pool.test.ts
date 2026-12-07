@@ -10,7 +10,7 @@ const CHAT_ROUTE = path.resolve(process.cwd(), 'api/bolu-chat.ts')
 const TEST_MASTER_KEY = Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex')
 
 test('Self-Healing: claimExactConnection allows connection whose cooldown has expired', async () => {
-  const secretKey = 'sk-or-v1-my-secret-key'
+  const secretKey = 'test-key-REDACTED'
   const encrypted = encryptSecret(secretKey, TEST_MASTER_KEY)
   const connectionId = '22222222-3333-4444-5555-666666666666'
 
@@ -61,7 +61,7 @@ test('Self-Healing: claimExactConnection allows connection whose cooldown has ex
 })
 
 test('Cooldown & Quarantine Protection: claimExactConnection rejects active cooldowns and quarantined connections', async () => {
-  const secretKey = 'sk-or-v1-my-secret-key'
+  const secretKey = 'test-key-REDACTED'
   const encrypted = encryptSecret(secretKey, TEST_MASTER_KEY)
   const connectionId = '33333333-4444-5555-6666-777777777777'
 

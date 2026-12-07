@@ -23,7 +23,7 @@ describe('Bolu UI State Remediation & Lazy Threading', () => {
     for (const entry of seeded) {
       assert.strictEqual(entry.key, '')
       assert.notStrictEqual(entry.key, 'rc-token-configured')
-      assert.notStrictEqual(entry.key, 'sk-or-active')
+      assert.notStrictEqual(entry.key, 'test-key-REDACTED')
     }
   })
 
@@ -39,7 +39,7 @@ describe('Bolu UI State Remediation & Lazy Threading', () => {
           baseUrl: 'https://openrouter.ai/api/v1',
           model: 'openrouter/free',
           timeoutMs: 30000,
-          maskedKey: 'sk-or-••••••••1234',
+          maskedKey: 'test-key-REDACTED••••••••1234',
           isEnabled: true,
           verificationStatus: 'verified',
           lastVerifiedAt: new Date().toISOString(),
@@ -96,7 +96,7 @@ describe('Bolu UI State Remediation & Lazy Threading', () => {
     assert.strictEqual(activeId, 'openrouter')
     const openRouterEntry = entries.find((e) => e.id === 'openrouter')
     assert.ok(openRouterEntry)
-    assert.strictEqual(openRouterEntry?.key, 'sk-or-••••••••1234')
+    assert.strictEqual(openRouterEntry?.key, 'test-key-REDACTED••••••••1234')
     assert.strictEqual(openRouterEntry?.tested.status, 'ok')
 
     const status = providerStatus(openRouterEntry!, activeId)

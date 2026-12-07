@@ -39,7 +39,7 @@ test('Migration: metadata column exists and backfills from allowed_models', () =
 // ============================================================
 
 test('Server Routing: claimExactConnection successfully claims exact connection and requested model', async () => {
-  const secretKey = 'sk-or-v1-my-secret-openrouter-key'
+  const secretKey = 'test-key-REDACTED'
   const encrypted = encryptSecret(secretKey, TEST_MASTER_KEY)
   const connectionId = '11111111-2222-3333-4444-555555555555'
 

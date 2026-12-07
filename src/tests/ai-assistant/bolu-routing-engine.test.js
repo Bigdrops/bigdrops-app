@@ -315,7 +315,7 @@ test('Balance Sync: unsupported providers safely return balance_source = unsuppo
   assert.equal(amdBalance.balanceUsd, null)
 
   // Custom provider
-  const customBalance = await checkUpstreamBalance('custom-gateway', 'sk-key')
+  const customBalance = await checkUpstreamBalance('custom-gateway', 'test-key-REDACTED')
   assert.equal(customBalance.supported, false)
   assert.equal(customBalance.source, 'unsupported')
 })
@@ -325,7 +325,7 @@ test('Balance Sync: unsupported providers safely return balance_source = unsuppo
 // ============================================================
 
 test('Account Pool: claimEligibleConnection calls RPC, retrieves secret, and decrypts cleanly', async () => {
-  const secretKey = 'sk-real-secret-key-12345'
+  const secretKey = 'test-key-REDACTED'
   const encrypted = encryptSecret(secretKey, TEST_MASTER_KEY)
 
   const fakeConnectionId = '11111111-2222-3333-4444-555555555555'
@@ -750,7 +750,7 @@ test('Balance Sync: DeepSeek CNY currency rejection prevents writing nominal CNY
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     )
   try {
-    const res = await checkUpstreamBalance('deepseek', 'sk-test-key')
+    const res = await checkUpstreamBalance('deepseek', 'test-key-REDACTED')
     assert.equal(res.supported, true)
     assert.equal(res.balanceUsd, null)
     assert.equal(res.currency, 'CNY')
@@ -772,7 +772,7 @@ test('Balance Sync: DeepSeek USD currency acceptance records valid USD balance',
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     )
   try {
-    const res = await checkUpstreamBalance('deepseek', 'sk-test-key')
+    const res = await checkUpstreamBalance('deepseek', 'test-key-REDACTED')
     assert.equal(res.supported, true)
     assert.equal(res.balanceUsd, 42.75)
     assert.equal(res.currency, 'USD')

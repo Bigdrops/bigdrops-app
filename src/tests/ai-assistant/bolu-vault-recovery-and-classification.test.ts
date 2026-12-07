@@ -36,7 +36,7 @@ test('Vault: Version-1 salt is immutable and matches production ciphertext deriv
 })
 
 test('Vault: Master key derivation with original salt decrypts ciphertexts; mutated salt fails', () => {
-  const dummyServiceRoleKey = 'test-supabase-service-role-key-secret-12345'
+  const dummyServiceRoleKey = 'test-value-REDACTED'
   const envOriginal = { SUPABASE_SERVICE_ROLE_KEY: dummyServiceRoleKey }
 
   const masterKeyOriginal = deriveServiceRoleMasterKey(envOriginal)

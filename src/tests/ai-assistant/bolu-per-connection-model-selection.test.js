@@ -83,7 +83,7 @@ test('Migration: execution grants stay locked to service_role', () => {
 // ============================================================
 
 test('Account Pool: claimEligibleConnection returns the connection timeout', async () => {
-  const secretKey = 'sk-real-secret-key-12345'
+  const secretKey = 'test-key-REDACTED'
   const encrypted = encryptSecret(secretKey, TEST_MASTER_KEY)
   const fakeConnectionId = '22222222-2222-3333-4444-555555555555'
 

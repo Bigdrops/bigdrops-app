@@ -14,7 +14,7 @@ const openaiConfig = {
   protocol: 'openai',
   authScheme: 'bearer',
   baseUrl: 'https://api.openai.com/v1',
-  apiKey: 'sk-test-key',
+  apiKey: 'test-key-REDACTED',
   model: 'gpt-4o-mini',
   timeoutMs: 45000,
 }
@@ -25,7 +25,7 @@ const anthropicConfig = {
   protocol: 'anthropic',
   authScheme: 'x-api-key',
   baseUrl: 'https://api.anthropic.com/v1',
-  apiKey: 'sk-ant-test',
+  apiKey: 'test-key-REDACTED',
   model: 'claude-sonnet-4-5',
 }
 
@@ -46,13 +46,13 @@ test('resolveModelsEndpoint strips chat/messages suffixes before appending model
 
 test('buildAdapterHeaders is provider-aware (bearer vs x-api-key) and adds routing headers', () => {
   const bearer = buildAdapterHeaders(openaiConfig)
-  assert.equal(bearer['Authorization'], 'Bearer sk-test-key')
+  assert.equal(bearer['Authorization'], 'Bearer test-key-REDACTED')
   assert.equal(bearer['Content-Type'], 'application/json')
   assert.equal(bearer['x-api-key'], undefined)
   assert.equal(bearer['HTTP-Referer'], undefined)
 
   const anthropic = buildAdapterHeaders(anthropicConfig)
-  assert.equal(anthropic['x-api-key'], 'sk-ant-test')
+  assert.equal(anthropic['x-api-key'], 'test-key-REDACTED')
   assert.equal(anthropic['anthropic-version'], '2023-06-01')
   assert.equal(anthropic['Authorization'], undefined)
 

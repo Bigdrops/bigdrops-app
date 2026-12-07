@@ -70,12 +70,12 @@ test('getBoluProviderConfig extracts server-side configuration safely', () => {
   const liveConfig = getBoluProviderConfig({
     BOLU_PROVIDER_NAME: 'openrouter',
     BOLU_PROVIDER_BASE_URL: 'https://openrouter.ai/api/v1',
-    BOLU_PROVIDER_API_KEY: 'sk-or-test-key-1234',
+    BOLU_PROVIDER_API_KEY: 'test-key-REDACTED',
     BOLU_PROVIDER_MODEL: 'meta-llama/llama-3.3-70b-instruct',
     BOLU_PROVIDER_TIMEOUT_MS: '60000',
   })
   assert.equal(liveConfig.isConfigured, true)
-  assert.equal(liveConfig.apiKey, 'sk-or-test-key-1234')
+  assert.equal(liveConfig.apiKey, 'test-key-REDACTED')
   assert.equal(liveConfig.model, 'meta-llama/llama-3.3-70b-instruct')
   assert.equal(liveConfig.endpoint, 'https://openrouter.ai/api/v1/chat/completions')
   assert.equal(liveConfig.timeoutMs, 60000)
@@ -109,11 +109,11 @@ test('getBoluProviderConfig extracts server-side configuration safely', () => {
 test('buildProviderHeaders sets authorization and provider-specific headers', () => {
   const openRouterConfig = getBoluProviderConfig({
     BOLU_PROVIDER_NAME: 'openrouter',
-    BOLU_PROVIDER_API_KEY: 'sk-or-test-key-1234',
+    BOLU_PROVIDER_API_KEY: 'test-key-REDACTED',
   })
   const openRouterHeaders = buildProviderHeaders(openRouterConfig)
   assert.equal(openRouterHeaders['Content-Type'], 'application/json')
-  assert.equal(openRouterHeaders['Authorization'], 'Bearer sk-or-test-key-1234')
+  assert.equal(openRouterHeaders['Authorization'], 'Bearer test-key-REDACTED')
   assert.equal(openRouterHeaders['HTTP-Referer'], 'https://bouxre.com')
   assert.equal(openRouterHeaders['X-Title'], 'BOUXRE Bolu')
 

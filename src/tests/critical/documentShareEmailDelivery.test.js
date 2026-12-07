@@ -15,7 +15,7 @@ import {
 } from '../../domain/documentShare/documentEmailHtml.ts'
 import { DocumentEmailTemplate } from '../../components/email/DocumentEmailTemplate.tsx'
 
-const VALID_TOKEN = 'token_test_1234567890_abcdef1234'
+const VALID_TOKEN = 'test-value-REDACTED'
 const VALID_OP_ID = 'op_test_operation_1234567890_xyz'
 
 function createMockPdfBlob(size = 100, isPdf = true) {
