@@ -9,6 +9,7 @@ import { AssistantRail } from './assistant-chat-rail'
 import { InvoicePanel } from './assistant-chat-panel'
 import { ModelPill, type ActiveModelInfo, type SelectedModelTarget } from './assistant-chat-model-pill'
 import { ModelNegotiationPrompt } from './assistant-model-negotiation'
+import { BoluOfflineBanner } from './BoluOfflineBanner'
 import type { CandidateAlternative } from '@/lib/ai-assistant/routing/bolu-alternative-discovery'
 import { boluProviderApi, type PublicConnection } from '@/pages/settings/bolu-provider/api'
 import { useBoluConversations } from '@/lib/ai-assistant/hooks/useBoluConversations'
@@ -45,6 +46,37 @@ function detectViewport(): ViewportId {
   if (width < 1024) return 'fold-open'
   if (width < 1280) return 'tablet'
   return 'desktop'
+}
+
+/** A reader this close to the end still counts as following the thread. */
+const SCROLL_PIN_THRESHOLD = 80
+
+interface SavedThreadScroll {
+  top: number
+  /** True when the reader left the thread at its end, so it should keep following. */
+  pinned: boolean
+}
+
+const scrollStorageKey = (conversationId: string) => `bolu_thread_scroll:v1:${conversationId}`
+
+function readSavedScroll(conversationId: string | null): SavedThreadScroll | null {
+  if (!conversationId || typeof window === 'undefined') return null
+  try {
+    const raw = window.sessionStorage.getItem(scrollStorageKey(conversationId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (typeof parsed?.top !== 'number' || !Number.isFinite(parsed.top) || parsed.top < 0) return null
+    return { top: parsed.top, pinned: parsed.pinned === true }
+  } catch {
+    return null
+  }
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+  )
 }
 
 export function BoluChatWorkspace({
@@ -120,9 +152,19 @@ export function BoluChatWorkspace({
   const [showJump, setShowJump] = useState(false)
   // Id of the user message currently being edited in the composer.
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
+  // Follow-up chips: collapsed by default on phones to save vertical space,
+  // expanded on wider viewports. Re-collapsed when the phone layout returns or
+  // a different suggestion set arrives.
+  const [suggestionsExpanded, setSuggestionsExpanded] = useState<boolean>(() => viewport !== 'fold-closed')
 
   const logRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  // Thread scroll memory: the last offset, a restore waiting for the switched
+  // thread's messages, and the debounce that writes the offset to sessionStorage.
+  const scrollTopRef = useRef(0)
+  const pendingRestoreRef = useRef<SavedThreadScroll | null>(null)
+  const persistScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastScrollRef = useRef<{ id: string; top: number; pinned: boolean } | null>(null)
 
   // Live provider status sync
   useEffect(() => {
@@ -388,14 +430,6 @@ export function BoluChatWorkspace({
     if (actionable && viewport !== 'fold-closed') setPanelOpen(true)
   }, [activeProposal, viewport])
 
-  // Auto-scroll when messages update and pinned to bottom
-  useEffect(() => {
-    const el = logRef.current
-    if (el && pinned) {
-      el.scrollTop = el.scrollHeight
-    }
-  }, [messages, streamingContent, pinned])
-
   // Dynamic Suggestions: starters for empty conversations, contextual follow-ups for active.
   // Declared at top level before early returns to preserve strict React hook ordering across open/closed states.
   const isStarter = messages.length === 0
@@ -415,6 +449,88 @@ export function BoluChatWorkspace({
     })
   }, [open, isStarter, activeConversationId, pageContext, messages, activeProposal, isStreaming])
 
+  const isPhone = viewport === 'fold-closed'
+  const suggestionKey = suggestions.join('\u0000')
+
+  // Phones start with the follow-ups collapsed; collapse again only when the
+  // suggestion set actually changes (not on every streaming re-render).
+  useEffect(() => {
+    setSuggestionsExpanded(!isPhone)
+  }, [isPhone, suggestionKey, activeConversationId])
+
+  // Restore the remembered offset when a thread opens, then follow new
+  // messages, streaming text and injected chips only while the reader is
+  // pinned near the end. A reader who scrolled up keeps their place.
+  useEffect(() => {
+    const saved = readSavedScroll(activeConversationId)
+    pendingRestoreRef.current = saved
+    setPinned(saved ? saved.pinned : true)
+    setShowJump(saved ? !saved.pinned : false)
+    return () => {
+      if (persistScrollTimerRef.current) clearTimeout(persistScrollTimerRef.current)
+      const last = lastScrollRef.current
+      if (last && last.id === activeConversationId) {
+        try {
+          window.sessionStorage.setItem(
+            scrollStorageKey(last.id),
+            JSON.stringify({ top: last.top, pinned: last.pinned }),
+          )
+        } catch {}
+      }
+    }
+  }, [activeConversationId])
+
+  useEffect(() => {
+    const el = logRef.current
+    if (!el) return
+    const pending = pendingRestoreRef.current
+    if (pending) {
+      // Messages load asynchronously after a switch: measure only once this
+      // conversation's own messages are on screen.
+      const loaded = messages.length > 0 && messages[0].conversationId === activeConversationId
+      if (!loaded) return
+      const target = pending.pinned
+        ? el.scrollHeight
+        : Math.max(0, Math.min(pending.top, el.scrollHeight - el.clientHeight))
+      el.scrollTop = target
+      scrollTopRef.current = el.scrollTop
+      const distance = el.scrollHeight - target - el.clientHeight
+      setPinned(distance <= SCROLL_PIN_THRESHOLD)
+      setShowJump(distance > SCROLL_PIN_THRESHOLD)
+      pendingRestoreRef.current = null
+      return
+    }
+    if (pinned) {
+      el.scrollTop = el.scrollHeight
+      scrollTopRef.current = el.scrollTop
+    }
+  }, [messages, streamingContent, pinned, suggestions, suggestionsExpanded, activeConversationId])
+
+  const handleThreadScroll = useCallback(() => {
+    const el = logRef.current
+    if (!el) return
+    scrollTopRef.current = el.scrollTop
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    const nearBottom = distance <= SCROLL_PIN_THRESHOLD
+    pendingRestoreRef.current = null
+    setShowJump(!nearBottom)
+    setPinned(nearBottom)
+    const id = activeConversationId
+    if (!id) return
+    lastScrollRef.current = { id, top: el.scrollTop, pinned: nearBottom }
+    if (persistScrollTimerRef.current) clearTimeout(persistScrollTimerRef.current)
+    persistScrollTimerRef.current = setTimeout(() => {
+      const last = lastScrollRef.current
+      if (!last) return
+      try {
+        window.sessionStorage.setItem(
+          scrollStorageKey(last.id),
+          JSON.stringify({ top: last.top, pinned: last.pinned }),
+        )
+      } catch {}
+    }, 150)
+  }, [activeConversationId])
+
   if (!open) return null
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId)
@@ -424,6 +540,9 @@ export function BoluChatWorkspace({
     const clean = text.trim()
     if (!clean || isStreaming) return
     clearError()
+    // Sending is an explicit jump to the newest turn.
+    pendingRestoreRef.current = null
+    setPinned(true)
     if (editingMessageId) {
       const ok = await handleSaveEdit(editingMessageId, clean)
       if (!ok && error) {
@@ -574,14 +693,12 @@ export function BoluChatWorkspace({
       tone="light"
       showJump={showJump}
       logRef={logRef}
-      onScroll={() => {
-        const el = logRef.current
-        if (!el) return
-        setShowJump(el.scrollHeight - el.scrollTop - el.clientHeight > 80)
-      }}
+      onScroll={handleThreadScroll}
       onJump={() => {
         const el = logRef.current
-        if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+        if (!el) return
+        pendingRestoreRef.current = null
+        el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
         setPinned(true)
         setShowJump(false)
       }}
@@ -627,34 +744,65 @@ export function BoluChatWorkspace({
     />
   )
 
-  // Suggestions Tray placed directly below the conversation composer.
+  // Follow-up chips sit inside the composer zone, directly above the prompt box.
   // Empty threads show starters exclusively in the central welcome card (AssistantThread).
   // Active threads show contextual follow-ups here when meaningful next steps exist.
+  const canCollapseSuggestions = isPhone && suggestions.length > 2
+  const visibleSuggestions =
+    canCollapseSuggestions && !suggestionsExpanded ? suggestions.slice(0, 2) : suggestions
   const suggestionsNode = !isStarter && suggestions && suggestions.length > 0 && !editingMessageId ? (
     <div
-      className="ac-suggestions-bar border-t border-[var(--ac-line)] bg-[var(--ac-muted-surface)] px-3 py-1.5 sm:px-4"
+      className="ac-suggestions-bar bg-[var(--ac-surface)] px-3 pt-2 sm:px-4"
       role="region"
       aria-label="Contextual follow-up suggestions"
     >
-      {/* Phones wrap the follow-ups so nothing scrolls sideways; wider viewports
+      {/* Phones wrap every chip so the full label is readable; wider viewports
           keep the compact single-row chip rail. */}
-      <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:overflow-x-auto no-scrollbar py-0.5 min-w-0">
-        {suggestions.map((sug, idx) => (
+      <div className="flex flex-wrap items-stretch gap-1.5 sm:flex-nowrap sm:items-center sm:overflow-x-auto no-scrollbar py-0.5 min-w-0">
+        {visibleSuggestions.map((sug, idx) => (
           <button
             key={idx}
             type="button"
-            className="ac-suggest-chip shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--ac-line)] bg-[var(--ac-surface)] text-xs font-medium text-[var(--ac-ink)] hover:border-[var(--ac-accent)] hover:bg-[var(--ac-accent-soft)] transition active:scale-95 max-w-[280px] sm:max-w-[340px] truncate"
+            className="ac-suggest-chip inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[var(--ac-line)] bg-[var(--ac-surface)] text-left text-xs font-medium text-[var(--ac-ink)] hover:border-[var(--ac-accent)] hover:bg-[var(--ac-accent-soft)] transition active:scale-95 max-w-full sm:whitespace-nowrap"
             onClick={() => void handleSend(sug)}
             disabled={isStreaming}
             title={sug}
           >
             <Sparkles className="size-3 text-[var(--ac-accent)] shrink-0" aria-hidden="true" />
-            <span className="truncate">{sug}</span>
+            <span className="min-w-0 whitespace-normal break-words">{sug}</span>
           </button>
         ))}
+        {canCollapseSuggestions ? (
+          <button
+            type="button"
+            className="ac-suggest-chip inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-dashed border-[var(--ac-line)] bg-[var(--ac-surface)] text-left text-xs font-medium text-[var(--ac-accent)] transition active:scale-95"
+            onClick={() => setSuggestionsExpanded((expanded) => !expanded)}
+            aria-expanded={suggestionsExpanded}
+            aria-label={
+              suggestionsExpanded
+                ? 'Collapse suggestions'
+                : `Show ${suggestions.length - 2} more suggestions`
+            }
+          >
+            <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 whitespace-normal break-words">
+              {suggestionsExpanded ? 'Show less' : 'More suggestions'}
+            </span>
+          </button>
+        ) : null}
       </div>
     </div>
   ) : null
+
+  // The composer zone owns the single divider against the thread so the chips
+  // and the prompt box read as one unit.
+  const composerZoneNode = (
+    <div className="ac-composer-zone shrink-0 border-t border-[var(--ac-line)] bg-[var(--ac-surface)]">
+      {suggestionsNode}
+      <BoluOfflineBanner />
+      {composerNode}
+    </div>
+  )
 
   // Document Panel Component
   const panelNode = (
@@ -709,8 +857,7 @@ export function BoluChatWorkspace({
               {headerNode}
               {threadNode}
               {negotiationNode}
-              {composerNode}
-              {suggestionsNode}
+              {composerZoneNode}
 
               {/* Mobile Rail Drawer */}
               {mobileRailOpen ? (
@@ -736,7 +883,7 @@ export function BoluChatWorkspace({
                     aria-label="Close sheet"
                     onClick={() => setPanelOpen(false)}
                   />
-                  <div className="relative max-h-[85dvh] w-full rounded-t-3xl bg-[var(--ac-surface)] border-t border-[var(--ac-line)] shadow-2xl flex flex-col overflow-hidden">
+                  <div className="ac-sheet relative max-h-[85dvh] w-full rounded-t-3xl bg-[var(--ac-surface)] border-t border-[var(--ac-line)] shadow-2xl flex flex-col overflow-hidden">
                     <div className="flex-1 overflow-y-auto">
                       {panelNode}
                     </div>
@@ -753,8 +900,7 @@ export function BoluChatWorkspace({
                 {headerNode}
                 {threadNode}
                 {negotiationNode}
-                {composerNode}
-                {suggestionsNode}
+                {composerZoneNode}
               </div>
 
               {/* Collapsible Document Panel */}
@@ -789,8 +935,7 @@ export function BoluChatWorkspace({
                 {headerNode}
                 {threadNode}
                 {negotiationNode}
-                {composerNode}
-                {suggestionsNode}
+                {composerZoneNode}
               </div>
               {panelOpen ? (
                 <aside className="w-[340px] shrink-0 h-full border-l border-[var(--ac-line)] bg-[var(--ac-surface)] flex flex-col">
@@ -808,8 +953,7 @@ export function BoluChatWorkspace({
                 {headerNode}
                 {threadNode}
                 {negotiationNode}
-                {composerNode}
-                {suggestionsNode}
+                {composerZoneNode}
               </div>
               {panelOpen ? (
                 <aside className="w-[340px] xl:w-[380px] h-full shrink-0 bg-[var(--ac-surface)]">

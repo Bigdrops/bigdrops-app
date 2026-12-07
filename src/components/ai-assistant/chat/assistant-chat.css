@@ -23,6 +23,45 @@
   color: var(--ac-ink);
 }
 
+/* ── Viewport, keyboard & safe areas ────────────────────────── */
+
+/* The chat window tracks the visible viewport. `dvh` follows the Android
+   soft keyboard when the WebView resizes its content
+   (interactive-widget=resizes-content + adjustResize). The
+   visualViewport-derived `--app-keyboard-inset` (set on <html> by
+   KeyboardAwareness) is the fallback for WebViews that only resize the
+   visual viewport; it is 0 when the layout viewport already shrank, so
+   subtracting it never double-counts the keyboard. Only shrink while the
+   keyboard is actually open (editable focused, visual viewport reduced), so
+   pinch-zoom or a collapsing URL bar in a browser never resizes the window. */
+html[data-keyboard-open='true'] .ac-device .ac-window {
+  height: calc(100vh - var(--app-keyboard-inset, 0px));
+  height: calc(100dvh - var(--app-keyboard-inset, 0px));
+}
+
+@media (min-width: 768px) {
+  html[data-keyboard-open='true'] .ac-device .ac-window {
+    height: min(96vh, calc(100dvh - var(--app-keyboard-inset, 0px)));
+  }
+}
+
+.ac-device .ac-window {
+  /* SystemBars (insetsHandling: 'css') injects --safe-area-inset-* because
+     env() is wrong on older Android WebViews; env() covers browsers. */
+  padding-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  padding-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+  padding-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+}
+
+/* Edge-anchored drawer footer and artifact sheet stay clear of the gesture
+   or navigation bar on phones. */
+.ac-rail[data-mobile-drawer='true'] > :last-child {
+  padding-bottom: max(10px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+}
+.ac-sheet {
+  padding-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+}
+
 /* ── Screen & Shells ────────────────────────────────────────── */
 
 .ac-screen {
@@ -66,6 +105,21 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+/* Fold-open, tablet and desktop keep a comfortable reading measure instead of
+   stretching the phone column: the extra width belongs to the rail and the
+   artifact panel. 680px is the approved fold-open measure. */
+@media (min-width: 768px) {
+  .ac-log > :not(.ac-empty),
+  .ac-composer > .ac-compose,
+  .ac-composer > .ac-edit-banner,
+  .ac-composer > .ac-foot,
+  .ac-suggestions-bar > div {
+    width: 100%;
+    max-width: 680px;
+    margin-inline: auto;
+  }
 }
 
 .ac-empty {
@@ -120,6 +174,8 @@
   color: var(--ac-ink);
   transition: all 0.15s ease;
   cursor: pointer;
+  /* Mobile touch target: starters are primary actions on the welcome card. */
+  min-height: 44px;
 }
 .ac-suggest:hover {
   border-color: var(--ac-accent);
@@ -135,6 +191,12 @@
   scrollbar-width: none;
   -ms-overflow-style: none;
   -webkit-overflow-scrolling: touch;
+}
+
+/* The follow-up chip rail yields to the soft keyboard so the transcript and
+   the prompt keep the reduced height. */
+html[data-keyboard-open='true'] .ac-suggestions-bar {
+  display: none;
 }
 .ac-suggestions-tray::-webkit-scrollbar {
   display: none;
@@ -153,9 +215,30 @@
   color: var(--ac-ink);
   transition: all 0.15s ease;
   cursor: pointer;
-  white-space: nowrap;
+  /* Full label always readable: chips wrap onto extra lines instead of
+     truncating with an ellipsis. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
   flex-shrink: 0;
-  max-width: 280px;
+  max-width: 100%;
+  /* Mobile touch target: keep chips at least 44px tall. */
+  min-height: 44px;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+@media (min-width: 640px) {
+  .ac-suggest-chip {
+    white-space: nowrap;
+    max-width: 340px;
+  }
+}
+
+/* Follow-up chips live inside the composer zone, above the prompt box, so the
+   zone owns the single divider against the thread and the chip background
+   matches the composer surface. */
+.ac-composer-zone > .ac-composer {
+  border-top-width: 0;
 }
 .ac-suggest-chip:hover:not(:disabled) {
   border-color: var(--ac-accent);
@@ -264,7 +347,7 @@
 
 .ac-composer {
   padding: 8px 16px 12px;
-  padding-bottom: max(16px, env(safe-area-inset-bottom, 16px));
+  padding-bottom: max(16px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
   background: var(--ac-surface);
   border-top: 1px solid var(--ac-line);
 }
@@ -1639,5 +1722,17 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 2px;
+  }
+}
+
+/* ── Reduced motion ─────────────────────────────────────────── */
+
+/* The streaming caret keeps blinking: it is the only cue that a response is
+   still arriving. Everything else settles instantly. */
+@media (prefers-reduced-motion: reduce) {
+  .ac-device :where(*:not(.ac-caret)) {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

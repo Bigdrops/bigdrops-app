@@ -8,6 +8,14 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '@/supabase'
+import {
+  configureSendQueueScope,
+  enqueueSend,
+  markSendFailed,
+  markSendSending,
+  removeSend,
+} from '../bolu-send-queue'
+import { useBoluSendQueue } from './useBoluSendQueue'
 import { feedback } from '@/lib/feedback'
 import { EntityContext } from '@/lib/tenant/entityContext'
 import { type TenantClient } from '@/lib/tenantClient'
@@ -50,6 +58,12 @@ import {
 } from './types'
 
 export type { ClerkState, ProductionBoluMessage, UseBoluThreadOptions, UseBoluThreadReturn }
+
+/** Result of one send attempt; `userMessagePersisted` tells a retry from a duplicate. */
+type SubmitOutcome = {
+  ok: boolean
+  userMessagePersisted: boolean
+}
 
 /**
  * Gate 1 tokens are held client-side but are signed server-side. Storing them
@@ -103,6 +117,9 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
   const resolvedTenantId = options.tenantId ?? entityCtx?.entity?.id ?? null
   const resolvedEntityId = options.entityId ?? entityCtx?.entity?.id ?? null
   const resolvedTenantClient = options.tenantClient ?? (entityCtx?.tenantClient as TenantClient | undefined)
+
+  const { items: queuedSends, isOnline } = useBoluSendQueue()
+  const flushingSendRef = useRef(false)
 
   const [messages, setMessages] = useState<ProductionBoluMessage[]>([])
   const [clerkState, setClerkState] = useState<ClerkState>('idle')
@@ -204,6 +221,12 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
   useEffect(() => {
     void fetchMessages()
   }, [fetchMessages])
+
+  // The offline queue is scoped to the active business entity so one account
+  // never sees another account's unsent drafts.
+  useEffect(() => {
+    configureSendQueueScope(resolvedTenantId ?? 'anonymous')
+  }, [resolvedTenantId])
 
   // Realtime subscription on bolu_messages for the active conversation
   useEffect(() => {
@@ -313,10 +336,25 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
     [options.connectionId, options.modelId, options.onModelUnavailable, options.onResolvedModel, resolvedTenantClient, canRead, activeProposal, activeProposalMessageId],
   )
 
-  const submitMessage = useCallback(
-    async (text: string, optionsOverride?: { onAccepted?: () => void }): Promise<boolean> => {
+  const submitMessageCore = useCallback(
+    async (
+      text: string,
+      optionsOverride?: { onAccepted?: () => void },
+      fromQueue = false,
+    ): Promise<SubmitOutcome> => {
       const clean = text.trim()
-      if (!clean || isStreaming) return false
+      if (!clean) return { ok: false, userMessagePersisted: false }
+
+      // Offline: keep the text in the durable queue instead of dropping it.
+      // The queue is flushed when the connection returns.
+      if (!isOnline && !fromQueue) {
+        enqueueSend({ text: clean, conversationId })
+        setError(null)
+        optionsOverride?.onAccepted?.()
+        return { ok: true, userMessagePersisted: false }
+      }
+
+      if (isStreaming) return { ok: false, userMessagePersisted: false }
 
       // No message submission may authorize a write. A typed "yes", "confirm"
       // or "save" is ordinary conversation; Gate 2 is the explicit button only.
@@ -354,12 +392,12 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
 
       if (!targetConversationId) {
         setError('Please select or create a conversation to chat.')
-        return false
+        return { ok: false, userMessagePersisted: false }
       }
 
       if (!resolvedTenantId) {
         setError('No active business entity selected.')
-        return false
+        return { ok: false, userMessagePersisted: false }
       }
 
       setError(null)
@@ -411,23 +449,70 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to save message.')
         setClerkState('idle')
-        return false
+        return { ok: false, userMessagePersisted: false }
       }
 
       const history = messages
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .map((m) => ({ id: m.id, role: m.role as 'user' | 'assistant', content: m.content }))
 
-      return runGeneration({
+      const generated = await runGeneration({
         targetConversationId,
         tenantId: resolvedTenantId,
         history,
         userText: clean,
         facts: verifiedFacts,
       })
+      // The user turn is durable even when generation fails, so a retry would
+      // duplicate it.
+      return { ok: generated, userMessagePersisted: true }
     },
-    [conversationId, resolvedTenantId, isStreaming, messages, activeProposal, options.onEnsureConversation, defaultPageContext, resolveFacts, runGeneration],
+    [conversationId, resolvedTenantId, isStreaming, isOnline, messages, activeProposal, options.onEnsureConversation, defaultPageContext, resolveFacts, runGeneration],
   )
+
+  const submitMessage = useCallback(
+    async (text: string, optionsOverride?: { onAccepted?: () => void }): Promise<boolean> =>
+      (await submitMessageCore(text, optionsOverride)).ok,
+    [submitMessageCore],
+  )
+
+  const submitMessageCoreRef = useRef(submitMessageCore)
+  useEffect(() => {
+    submitMessageCoreRef.current = submitMessageCore
+  }, [submitMessageCore])
+
+  // Flushes queued sends when the connection returns, one at a time. An item
+  // leaves the queue only after its text is accepted, so a failed send keeps
+  // the text for a manual retry.
+  useEffect(() => {
+    if (!isOnline || isStreaming || flushingSendRef.current) return
+    const next = queuedSends.find(
+      (item) =>
+        item.status === 'queued' &&
+        (item.conversationId === null || item.conversationId === conversationId),
+    )
+    if (!next) return
+
+    flushingSendRef.current = true
+    void (async () => {
+      try {
+        markSendSending(next.id)
+        const outcome = await submitMessageCoreRef.current(next.text, undefined, true)
+        if (outcome.ok || outcome.userMessagePersisted) {
+          removeSend(next.id)
+        } else {
+          markSendFailed(next.id, 'Message could not be sent. Check your connection, then retry.')
+        }
+      } catch (err) {
+        markSendFailed(
+          next.id,
+          err instanceof Error ? err.message : 'Message could not be sent. Check your connection, then retry.',
+        )
+      } finally {
+        flushingSendRef.current = false
+      }
+    })()
+  }, [isOnline, isStreaming, queuedSends, conversationId])
 
   /**
    * Resubmits the latest user turn against an alternative model without duplicating user message rows.
