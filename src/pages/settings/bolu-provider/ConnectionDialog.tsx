@@ -224,7 +224,7 @@ export function ConnectionDialog({
       feedback.info('Apply migration 20261114170000_bolu_provider_connections.sql to enable persistence.')
       return
     }
-    if (!effectiveModel) {
+    if (isEdit && !effectiveModel) {
       feedback.error('Select or enter a model identifier.')
       return
     }
@@ -273,7 +273,7 @@ export function ConnectionDialog({
           inPool,
           isPaidTier,
         })
-        feedback.success('Connection saved. The credential is encrypted at rest.')
+        feedback.success(result.message)
         let saved = result.connection
         if (isCustom) {
           // Custom endpoints have no curated catalogue; cache the live list for Settings → Models.

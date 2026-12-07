@@ -180,7 +180,10 @@ type InlineTarget = {
 }
 
 /** Resolves an inline (unsaved) test/discover target from the request body. */
-function resolveInlineTarget(body: Record<string, unknown>): { ok: true; target: InlineTarget } | { ok: false; response: Response } {
+function resolveInlineTarget(
+  body: Record<string, unknown>,
+  options: { requireModel?: boolean } = {},
+): { ok: true; target: InlineTarget } | { ok: false; response: Response } {
   const providerId = typeof body.providerId === 'string' ? body.providerId.trim() : ''
   if (!providerId) {
     return { ok: false, response: jsonError('providerId is required for an inline test.', 400, 'invalid_request') }
@@ -212,7 +215,7 @@ function resolveInlineTarget(body: Record<string, unknown>): { ok: true; target:
 
   const entry = getCatalogueEntry(providerId)
   const model = sanitizeModelId(body.model) ?? entry?.defaultModel ?? ''
-  if (!model) {
+  if (options.requireModel !== false && !model) {
     return { ok: false, response: jsonError('A model identifier is required.', 400, 'invalid_request') }
   }
 
@@ -436,7 +439,28 @@ async function handleGet(adminClient: SupabaseClient): Promise<Response> {
   })
 }
 
-async function handleCreate(adminClient: SupabaseClient, userId: string, body: Record<string, unknown>): Promise<Response> {
+type CreateHandlerDependencies = {
+  listConnections: typeof listConnections
+  deriveMasterKey: typeof deriveMasterKey
+  createConnection: typeof createConnection
+  audit: typeof audit
+  discoverAdapterModels: typeof discoverAdapterModels
+  testAdapterConnection: typeof testAdapterConnection
+}
+
+export async function handleCreate(
+  adminClient: SupabaseClient,
+  userId: string,
+  body: Record<string, unknown>,
+  dependencies: Partial<CreateHandlerDependencies> = {},
+): Promise<Response> {
+  const readConnections = dependencies.listConnections ?? listConnections
+  const deriveKey = dependencies.deriveMasterKey ?? deriveMasterKey
+  const saveConnection = dependencies.createConnection ?? createConnection
+  const writeAudit = dependencies.audit ?? audit
+  const discoverModels = dependencies.discoverAdapterModels ?? discoverAdapterModels
+  const testConnection = dependencies.testAdapterConnection ?? testAdapterConnection
+
   const providerId = typeof body.providerId === 'string' ? body.providerId.trim() : ''
   if (!providerId || (!getCatalogueEntry(providerId) && !isCustomProvider(providerId))) {
     return jsonError('Choose a catalogue provider or "custom".', 400, 'invalid_request')
@@ -468,7 +492,38 @@ async function handleCreate(adminClient: SupabaseClient, userId: string, body: R
   }
 
   const entry = getCatalogueEntry(providerId)
-  const model = sanitizeModelId(body.model) ?? entry?.defaultModel ?? ''
+  const rawModel = typeof body.model === 'string' ? body.model.trim() : ''
+  const providedModel = sanitizeModelId(body.model)
+  let model = providedModel ?? entry?.defaultModel ?? ''
+  let selectedAutomatically = false
+
+  if (!rawModel) {
+    const config: AdapterConfig = {
+      providerId,
+      protocol: defaults.protocol,
+      authScheme: defaults.authScheme,
+      baseUrl: defaults.baseUrl,
+      apiKey,
+      model: '',
+      timeoutMs: clampTimeout(body.timeoutMs),
+    }
+    const discovery = await discoverModels(config)
+    if (!discovery.ok) {
+      return jsonError(`Model discovery failed: ${discovery.diagnostics.message}`, 400, 'invalid_request')
+    }
+
+    model = entry?.defaultModel ?? discovery.models[0]?.id ?? ''
+    if (!model) {
+      return jsonError('The provider returned no models. Enter a model identifier and retry.', 400, 'invalid_request')
+    }
+
+    const verification = await testConnection({ ...config, model })
+    if (!verification.ok) {
+      return jsonError(`Model verification failed for "${model}": ${verification.message}`, 400, 'invalid_request')
+    }
+    selectedAutomatically = true
+  }
+
   if (!model) {
     return jsonError('A model identifier is required.', 400, 'invalid_request')
   }
@@ -477,7 +532,7 @@ async function handleCreate(adminClient: SupabaseClient, userId: string, body: R
     sanitizeConnectionName(body.name) ??
     (entry ? `${entry.name} connection` : 'Custom connection')
 
-  const existingConnections = await listConnections(adminClient)
+  const existingConnections = await readConnections(adminClient)
   if (existingConnections.some((c) => c.name === name)) {
     return duplicateNameResponse(name)
   }
@@ -494,14 +549,14 @@ async function handleCreate(adminClient: SupabaseClient, userId: string, body: R
 
   let masterKey: Buffer
   try {
-    masterKey = deriveMasterKey()
+    masterKey = deriveKey()
   } catch (err) {
     return jsonError(err instanceof Error ? err.message : 'Server master key unavailable.', 500, 'server_config_missing')
   }
 
   let connection: PublicConnection
   try {
-    connection = await createConnection(
+    connection = await saveConnection(
       adminClient,
       {
         providerId,
@@ -525,7 +580,7 @@ async function handleCreate(adminClient: SupabaseClient, userId: string, body: R
     throw err
   }
 
-  await audit(adminClient, userId, 'connection_created', connection.id, {
+  await writeAudit(adminClient, userId, 'connection_created', connection.id, {
     providerId,
     name,
     model,
@@ -535,7 +590,9 @@ async function handleCreate(adminClient: SupabaseClient, userId: string, body: R
 
   return jsonResponse({
     ok: true,
-    message: 'Connection saved. The credential is encrypted at rest.',
+    message: selectedAutomatically
+      ? `Connection saved. Model selected automatically: ${model}. The credential is encrypted at rest.`
+      : 'Connection saved. The credential is encrypted at rest.',
     connection,
   })
 }
@@ -672,6 +729,7 @@ async function handleActivate(adminClient: SupabaseClient, userId: string, body:
 async function resolveTestTarget(
   adminClient: SupabaseClient,
   body: Record<string, unknown>,
+  options: { requireModel?: boolean } = {},
 ): Promise<{ ok: true; config: AdapterConfig; connectionId: string | null } | { ok: false; response: Response }> {
   if (body.connectionId !== undefined) {
     if (!isConnectionId(body.connectionId)) {
@@ -692,7 +750,7 @@ async function resolveTestTarget(
     return { ok: true, config, connectionId: body.connectionId }
   }
 
-  const inline = resolveInlineTarget(body)
+  const inline = resolveInlineTarget(body, options)
   if ('response' in inline) return inline
   const blocked = await endpointGuard(inline.target.baseUrl)
   if (blocked) return { ok: false, response: blocked }
@@ -731,8 +789,8 @@ async function handleTest(adminClient: SupabaseClient, body: Record<string, unkn
   return jsonResponse({ ok: diagnostics.ok, diagnostics })
 }
 
-async function handleDiscover(adminClient: SupabaseClient, body: Record<string, unknown>): Promise<Response> {
-  const target = await resolveTestTarget(adminClient, body)
+export async function handleDiscover(adminClient: SupabaseClient, body: Record<string, unknown>): Promise<Response> {
+  const target = await resolveTestTarget(adminClient, body, { requireModel: false })
   if ('response' in target) return target.response
 
   const entry = getCatalogueEntry(target.config.providerId)
