@@ -120,8 +120,12 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
 
   const { items: queuedSends, isOnline } = useBoluSendQueue()
   const flushingSendRef = useRef(false)
+  const sendInFlightRef = useRef(false)
+  // Set by Stop: a pending send/resubmit checks it before starting generation.
+  const stopRequestedRef = useRef(false)
 
   const [messages, setMessages] = useState<ProductionBoluMessage[]>([])
+  const [pendingUserMessage, setPendingUserMessage] = useState<ProductionBoluMessage | null>(null)
   const [clerkState, setClerkState] = useState<ClerkState>('idle')
   const [isStreaming, setIsStreaming] = useState<boolean>(false)
   const [streamingContent, setStreamingContent] = useState<string>('')
@@ -258,6 +262,8 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
   const clearError = useCallback(() => setError(null), [])
 
   const stopStreaming = useCallback(() => {
+    // A send still resolving facts must not start generation after Stop.
+    stopRequestedRef.current = true
     if (abortControllerRef.current) {
       abortControllerRef.current.abort()
       abortControllerRef.current = null
@@ -354,10 +360,34 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         return { ok: true, userMessagePersisted: false }
       }
 
-      if (isStreaming) return { ok: false, userMessagePersisted: false }
+      if (isStreaming || sendInFlightRef.current) return { ok: false, userMessagePersisted: false }
+      // Covers the window between submit and the stream starting, so a second
+      // tap or chip cannot send the same turn twice.
+      sendInFlightRef.current = true
+      stopRequestedRef.current = false
 
       // No message submission may authorize a write. A typed "yes", "confirm"
       // or "save" is ordinary conversation; Gate 2 is the explicit button only.
+
+      // The turn is shown before any network work. It is an overlay, so a
+      // realtime reload of the thread cannot drop it.
+      setPendingUserMessage({
+        id: `local-user-${Date.now()}`,
+        conversationId: conversationId ?? '',
+        tenantId: resolvedTenantId ?? '',
+        role: 'user',
+        content: clean,
+        status: 'completed',
+        metadata: { optimistic: true },
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      })
+      setClerkState('thinking')
+      setError(null)
+
+      // Grounding lookups run while the conversation and the user turn are
+      // persisted; only the provider request consumes their result.
+      const factsPromise = resolveFacts(clean).catch(() => null)
 
       let targetConversationId = conversationId
 
@@ -372,11 +402,11 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
 
         if (!targetConversationId && resolvedTenantId) {
           try {
-            const { data: { user } } = await supabase.auth.getUser()
-            if (user) {
+            const { data: { session } } = await supabase.auth.getSession()
+            if (session?.user) {
               const { data: createdRow, error: createError } = await (supabase.from('bolu_conversations') as any)
                 .insert({
-                  tenant_id: resolvedTenantId, user_id: user.id,
+                  tenant_id: resolvedTenantId, user_id: session.user.id,
                   title: deriveConversationTitle(clean) || 'New Conversation',
                   module: defaultPageContext.origin.page || 'dashboard',
                   status: 'active', metadata: {},
@@ -391,28 +421,28 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       }
 
       if (!targetConversationId) {
+        sendInFlightRef.current = false
+        setPendingUserMessage(null)
+        setClerkState('idle')
         setError('Please select or create a conversation to chat.')
         return { ok: false, userMessagePersisted: false }
       }
 
       if (!resolvedTenantId) {
+        sendInFlightRef.current = false
+        setPendingUserMessage(null)
+        setClerkState('idle')
         setError('No active business entity selected.')
         return { ok: false, userMessagePersisted: false }
       }
 
-      setError(null)
-      setClerkState('thinking')
-
-      const { data: { user } } = await supabase.auth.getUser()
-
-      const verifiedFacts = await resolveFacts(clean)
-
       try {
+        const { data: { session } } = await supabase.auth.getSession()
         const { data: userRow, error: userError } = await (supabase.from('bolu_messages') as any)
           .insert({
             conversation_id: targetConversationId,
             tenant_id: resolvedTenantId,
-            sender_id: user?.id ?? null,
+            sender_id: session?.user?.id ?? null,
             role: 'user',
             content: clean,
             status: 'completed',
@@ -422,7 +452,9 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
 
         if (userError) throw new Error(userError.message)
         const userMsg = mapRowToMessage(userRow as RawMessageRow)
-        setMessages((prev) => [...prev, userMsg])
+        // A realtime reload may already have the persisted row; never duplicate it.
+        setMessages((prev) => (prev.some((m) => m.id === userMsg.id) ? prev : [...prev, userMsg]))
+        setPendingUserMessage(null)
         optionsOverride?.onAccepted?.()
 
         // First message in thread: update title if currently generic
@@ -447,6 +479,8 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
           }
         }
       } catch (err) {
+        sendInFlightRef.current = false
+        setPendingUserMessage(null)
         setError(err instanceof Error ? err.message : 'Failed to save message.')
         setClerkState('idle')
         return { ok: false, userMessagePersisted: false }
@@ -456,16 +490,29 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .map((m) => ({ id: m.id, role: m.role as 'user' | 'assistant', content: m.content }))
 
-      const generated = await runGeneration({
-        targetConversationId,
-        tenantId: resolvedTenantId,
-        history,
-        userText: clean,
-        facts: verifiedFacts,
-      })
-      // The user turn is durable even when generation fails, so a retry would
-      // duplicate it.
-      return { ok: generated, userMessagePersisted: true }
+      try {
+        const verifiedFacts = await factsPromise
+        if (stopRequestedRef.current) {
+          // Stopped while grounding: the user turn is already durable, but no
+          // assistant request is issued.
+          setPendingUserMessage(null)
+          setClerkState('idle')
+          return { ok: false, userMessagePersisted: true }
+        }
+
+        const generated = await runGeneration({
+          targetConversationId,
+          tenantId: resolvedTenantId,
+          history,
+          userText: clean,
+          facts: verifiedFacts,
+        })
+        // The user turn is durable even when generation fails, so a retry would
+        // duplicate it.
+        return { ok: generated, userMessagePersisted: true }
+      } finally {
+        sendInFlightRef.current = false
+      }
     },
     [conversationId, resolvedTenantId, isStreaming, isOnline, messages, activeProposal, options.onEnsureConversation, defaultPageContext, resolveFacts, runGeneration],
   )
@@ -520,6 +567,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
   const resubmitPendingTurn = useCallback(
     async (overrideConnectionId?: string | null, overrideModelId?: string | null): Promise<boolean> => {
       if (isStreaming) return false
+      stopRequestedRef.current = false
       const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user')
       if (!lastUserMessage) return false
 
@@ -536,6 +584,10 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       clearError()
 
       const verifiedFacts = await resolveFacts(lastUserMessage.content)
+      if (stopRequestedRef.current) {
+        setClerkState('idle')
+        return false
+      }
 
       return runGeneration({
         targetConversationId,
@@ -1348,7 +1400,9 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
   )
 
   return {
-    messages,
+    // The optimistic turn is an overlay: thread reloads replace `messages`
+    // without touching it, and it clears once the row is persisted.
+    messages: pendingUserMessage ? [...messages, pendingUserMessage] : messages,
     clerkState,
     isStreaming,
     streamingContent,

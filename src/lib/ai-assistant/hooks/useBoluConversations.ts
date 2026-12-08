@@ -258,11 +258,11 @@ export function useBoluConversations(options: UseBoluConversationsOptions = {}):
       }
 
       const {
-        data: { user },
-        error: userError,
-      } = await supabase.auth.getUser()
+        data: { session },
+      } = await supabase.auth.getSession()
+      const user = session?.user ?? null
 
-      if (userError || !user) {
+      if (!user) {
         setError('Sign in to create a conversation.')
         return null
       }
@@ -291,9 +291,10 @@ export function useBoluConversations(options: UseBoluConversationsOptions = {}):
         }
 
         const created = mapRowToSummary(data as RawConversationRow)
-        // Refresh conversations to reflect trigger evictions if active count exceeded 10
-        await fetchConversations()
         setActiveConversationId(created.id)
+        // The rail refreshes in the background (trigger evictions included);
+        // sending must not wait for a full conversation list reload.
+        void fetchConversations()
         return created.id
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to create conversation.'

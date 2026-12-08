@@ -62,11 +62,18 @@ export function extractBoluSearchTerm(message: string): string {
 /** Words that follow "for" but never name a client. */
 const NON_NAME_CANDIDATE = /^(the|a|an|this|that|these|those|my|our|your|his|her|their|me|us|them|him|it|now|today|tomorrow|yesterday|tonight|later|soon|next|last|payment|payments|approval|review|reference|records?|everything|anything|all|free|good|example)$/i
 
+/** A determiner only starts a real name when the name is capitalized ("The Place Ltd"). */
+const LEADING_DETERMINER = /^(the|a|an|this|that|these|those|my|our|your|his|her|their|its)\b/i
+
 /** Keeps a candidate plausible as a client identifier: a name, email or phone. */
 function isPlausibleClientName(candidate: string): boolean {
   if (candidate.length < 2 || candidate.length > 80) return false
   if (!/[A-Za-z]/.test(candidate) && !/^[\d\s\-()+]{4,}$/.test(candidate)) return false
   if (NON_NAME_CANDIDATE.test(candidate)) return false
+  // "to this business enquiry" is a sentence fragment, not a client. It used
+  // to trigger several pointless directory queries before every send.
+  const firstWord = candidate.split(/\s+/)[0] ?? ''
+  if (LEADING_DETERMINER.test(candidate) && !/^[A-Z]/.test(firstWord)) return false
   return candidate.split(/\s+/).length <= 6
 }
 

@@ -20,6 +20,16 @@ import { useBoluChatInteractions } from '@/hooks/useBoluChatInteractions'
 import { useBoluResponseHaptics } from '@/hooks/useBoluResponseHaptics'
 import { exportChatAsMarkdown, exportChatAsJson, copyConversationToClipboard } from '@/lib/ai-assistant/bolu-export'
 import { getConversationStarters, generateContextualFollowUps } from '@/lib/ai-assistant/bolu-suggestions'
+import {
+  createAutoSwitchTracker,
+  recordAttempt,
+  recordAutoSwitch,
+  recordModelUnavailable,
+  startCountdown,
+  tickCountdown,
+  type AutoSwitchCountdown,
+  type AutoSwitchTracker,
+} from '@/lib/ai-assistant/bolu-auto-switch'
 import { feedback } from '@/lib/feedback'
 import { EntityContext } from '@/lib/tenant/entityContext'
 import { useAuthorization } from '@/lib/tenant/contexts'
@@ -141,10 +151,12 @@ export function BoluChatWorkspace({
   // Manual fallback negotiation state
   const [negotiation, setNegotiation] = useState<{
     failedModelName: string
-    alternatives: CandidateAlternative[]
-    secondsRemaining: number
+    countdown: AutoSwitchCountdown
     isDismissed: boolean
   } | null>(null)
+  // One bounded switch tracker per send: no pair is retried and at most
+  // min(distinct alternatives offered, 3) automatic switches happen.
+  const autoSwitchRef = useRef<AutoSwitchTracker>(createAutoSwitchTracker())
 
   // Composer draft & auto-scroll state
   const [inputDraft, setInputDraft] = useState('')
@@ -235,6 +247,8 @@ export function BoluChatWorkspace({
   }, [])
 
   const handleSelectModel = useCallback((target: SelectedModelTarget) => {
+    // An explicit choice takes control: any pending automatic switch is cancelled.
+    setNegotiation(null)
     if (target.connectionId === 'auto') {
       setSelectedModel(null)
       try {
@@ -250,16 +264,18 @@ export function BoluChatWorkspace({
 
   const handleModelUnavailable = useCallback(
     (alternatives: CandidateAlternative[], failedConnId?: string, failedMdlId?: string) => {
-      if (!alternatives || alternatives.length === 0) {
-        feedback.error('The selected model is unavailable, and no alternatives were found in the active pool.')
-        return
-      }
+      const decision = recordModelUnavailable(autoSwitchRef.current, alternatives ?? [], {
+        connectionId: failedConnId,
+        modelId: failedMdlId,
+      })
+      autoSwitchRef.current = decision.tracker
       const failedConn = connections.find((c) => c.id === failedConnId)
       const failedName = failedConn?.name || selectedModel?.modelName || 'Selected Model'
+      // No alternatives, cap reached, or no free model all land on the same
+      // stopped prompt with manual recovery.
       setNegotiation({
         failedModelName: failedName,
-        alternatives,
-        secondsRemaining: 10,
+        countdown: startCountdown(decision),
         isDismissed: false,
       })
     },
@@ -347,34 +363,55 @@ export function BoluChatWorkspace({
     },
   })
 
-  // 10-second Manual fallback countdown timer
+  // Bounded fallback countdown: only free, untried models are switched to
+  // automatically, and only while the per-send cap allows it.
   useEffect(() => {
-    if (!negotiation) return
+    if (!negotiation || negotiation.countdown.stopped) return
 
-    if (negotiation.secondsRemaining <= 0) {
-      // Countdown expired: automatically select strongest alternative (first in list)
-      const strongest = negotiation.alternatives[0]
-      if (strongest) {
-        const newTarget: SelectedModelTarget = {
-          connectionId: strongest.connectionId,
-          connectionName: strongest.connectionName,
-          modelId: strongest.modelId,
-          modelName: strongest.modelName,
-        }
-        handleSelectModel(newTarget)
-        feedback.info(`Switched to ${strongest.modelName} (Manual fallback)`)
-        void resubmitPendingTurn(strongest.connectionId, strongest.modelId)
-      }
-      setNegotiation(null)
-      return
+    if (negotiation.countdown.secondsRemaining > 0) {
+      const timer = setTimeout(() => {
+        setNegotiation((prev) =>
+          prev
+            ? {
+                ...prev,
+                countdown: { ...prev.countdown, secondsRemaining: prev.countdown.secondsRemaining - 1 },
+              }
+            : null,
+        )
+      }, 1000)
+      return () => clearTimeout(timer)
     }
 
-    const timer = setTimeout(() => {
-      setNegotiation((prev) => (prev ? { ...prev, secondsRemaining: prev.secondsRemaining - 1 } : null))
-    }, 1000)
-
-    return () => clearTimeout(timer)
+    const { countdown, switchTo } = tickCountdown(negotiation.countdown)
+    if (!switchTo) {
+      // No free, untried alternative remains: stop and offer manual recovery.
+      setNegotiation((prev) => (prev ? { ...prev, countdown } : null))
+      return
+    }
+    autoSwitchRef.current = recordAutoSwitch(autoSwitchRef.current, switchTo)
+    setNegotiation(null)
+    handleSelectModel({
+      connectionId: switchTo.connectionId,
+      connectionName: switchTo.connectionName,
+      modelId: switchTo.modelId,
+      modelName: switchTo.modelName,
+    })
+    feedback.info(`Switched to ${switchTo.modelName} (automatic fallback)`)
+    void resubmitPendingTurn(switchTo.connectionId, switchTo.modelId)
   }, [negotiation, handleSelectModel, resubmitPendingTurn])
+
+  /** Cancels the pending switch and aborts any request still in flight. */
+  const handleStopNegotiation = useCallback(() => {
+    setNegotiation(null)
+    stopStreaming()
+  }, [stopStreaming])
+
+  /** User-initiated retry: a fresh bounded cycle against the current selection. */
+  const handleRetryNegotiation = useCallback(() => {
+    autoSwitchRef.current = createAutoSwitchTracker()
+    setNegotiation(null)
+    void resubmitPendingTurn()
+  }, [resubmitPendingTurn])
 
   // Clear negotiation prompt if conversation changes
   useEffect(() => {
@@ -383,6 +420,8 @@ export function BoluChatWorkspace({
 
   const handleSelectAlternative = useCallback(
     (alt: CandidateAlternative) => {
+      // A pair chosen here is never offered again in this send.
+      autoSwitchRef.current = recordAttempt(autoSwitchRef.current, alt)
       const newTarget: SelectedModelTarget = {
         connectionId: alt.connectionId,
         connectionName: alt.connectionName,
@@ -539,6 +578,9 @@ export function BoluChatWorkspace({
   const handleSend = async (text: string) => {
     const clean = text.trim()
     if (!clean || isStreaming) return
+    // Each send starts its own bounded auto-switch cycle.
+    autoSwitchRef.current = createAutoSwitchTracker()
+    setNegotiation(null)
     clearError()
     // Sending is an explicit jump to the newest turn.
     pendingRestoreRef.current = null
@@ -629,10 +671,13 @@ export function BoluChatWorkspace({
   const negotiationNode = negotiation && !negotiation.isDismissed ? (
     <ModelNegotiationPrompt
       failedModelName={negotiation.failedModelName}
-      alternatives={negotiation.alternatives}
-      secondsRemaining={negotiation.secondsRemaining}
+      alternatives={negotiation.countdown.untried}
+      secondsRemaining={negotiation.countdown.secondsRemaining}
+      stopped={negotiation.countdown.stopped}
       onSelectAlternative={handleSelectAlternative}
       onDismiss={handleDismissNegotiation}
+      onStop={handleStopNegotiation}
+      onRetry={handleRetryNegotiation}
     />
   ) : null
 
@@ -717,6 +762,7 @@ export function BoluChatWorkspace({
       onAnswerClarification={(opId, questionId, answer) =>
         answerBoluClarification(opId, questionId, answer)
       }
+      onStopPending={handleStopNegotiation}
       onEditMessage={handleBeginEdit}
       onRegenerateMessage={handleRegenerate}
       narration={narrationControls}

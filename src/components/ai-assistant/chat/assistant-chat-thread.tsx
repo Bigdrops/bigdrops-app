@@ -87,6 +87,7 @@ export function AssistantThread({
   onAnswerClarification,
   onReturnToReview,
   onDecideRecommendation,
+  onStopPending,
   onEditMessage,
   onRegenerateMessage,
   narration,
@@ -125,6 +126,8 @@ export function AssistantThread({
     recommendationId: string,
     decision: 'accepted' | 'kept',
   ) => void
+  /** Stops the pending request/switch before the first assistant token arrives. */
+  onStopPending?: () => void
   onEditMessage?: (message: ProductionBoluMessage) => void
   onRegenerateMessage?: (message: ProductionBoluMessage) => void
   narration: ThreadNarrationControls
@@ -187,20 +190,24 @@ export function AssistantThread({
           const isUser = message.role === 'user'
 
           if (isUser) {
+            // A turn still being persisted has no row to edit or copy yet.
+            const isOptimistic = message.metadata?.optimistic === true
             return (
               <div key={message.id} className="ac-row ac-row--user">
                 <div className="ac-user-block">
                   <p className="ac-bubble">{message.content}</p>
                   {/* User messages: Edit and Copy only, icon-only. */}
-                  <div className="ac-actions ac-actions--user">
-                    <IconAction
-                      icon={Pencil}
-                      label="Edit message"
-                      onClick={() => onEditMessage?.(message)}
-                      disabled={busy}
-                    />
-                    <CopyButton value={message.content} label="Copy" ariaLabel="Copy message" iconOnly />
-                  </div>
+                  {isOptimistic ? null : (
+                    <div className="ac-actions ac-actions--user">
+                      <IconAction
+                        icon={Pencil}
+                        label="Edit message"
+                        onClick={() => onEditMessage?.(message)}
+                        disabled={busy}
+                      />
+                      <CopyButton value={message.content} label="Copy" ariaLabel="Copy message" iconOnly />
+                    </div>
+                  )}
                 </div>
               </div>
             )
@@ -475,6 +482,31 @@ export function AssistantThread({
             </div>
           )
         })}
+
+        {/* Pending state between submit and the first streamed assistant turn. */}
+        {clerkState !== 'idle' && messages.length > 0 && messages[messages.length - 1].role === 'user' ? (
+          <div className="ac-turn">
+            <div className="ac-turn-avatar flex items-center justify-center size-7 rounded-full bg-[var(--ac-muted-surface)] border border-[var(--ac-line)] shrink-0">
+              <BoluOrbInline state={clerkState} tone={tone} paused={false} />
+            </div>
+            <div className="ac-turn-body flex items-center gap-2">
+              <div className="ac-status" data-done={false}>
+                <span>Preparing your request…</span>
+              </div>
+              {onStopPending ? (
+                <button
+                  type="button"
+                  onClick={onStopPending}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--ac-line)] bg-[var(--ac-surface)] text-[11px] font-medium text-[var(--ac-ink)] hover:border-[var(--ac-accent)] transition active:scale-95"
+                  aria-label="Stop this request"
+                >
+                  <Square className="size-2.5 fill-current" aria-hidden="true" />
+                  <span>Stop</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {showJump || readerAway ? (

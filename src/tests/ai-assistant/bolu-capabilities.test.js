@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   getAvailableBoluCapabilities,
   matchBoluIntent,
+  matchBoluWriteContext,
 } from '../../lib/ai-assistant/bolu-capabilities.ts'
 
 const dashboard = {
@@ -53,4 +54,12 @@ test('unsupported or mutating requests do not map to a read capability', () => {
   assert.equal(matchBoluIntent('Create an invoice'), null)
   assert.equal(matchBoluIntent('Record a payment'), null)
   assert.equal(matchBoluIntent('Tell me a joke'), null)
+})
+
+test('client hints come from names, not sentence fragments', () => {
+  // A determiner-led lowercase fragment is prose, and used to cause several
+  // pointless client-directory queries before every send.
+  assert.equal(matchBoluWriteContext('Help me prepare a response to this business enquiry.').clientHint, null)
+  assert.equal(matchBoluWriteContext('Create an invoice for Tecno Power Solutions with 10 cables').clientHint, 'Tecno Power Solutions')
+  assert.equal(matchBoluWriteContext('Draft a quotation for The Place Ltd').clientHint, 'The Place Ltd')
 })
