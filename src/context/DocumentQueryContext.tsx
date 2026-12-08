@@ -37,6 +37,27 @@ const MODULE_TYPE_MAP: Record<ModuleScope, DocumentQueryState["type"]> = {
   receipts: "financial",
 };
 
+// --- Session Query State Cache ---
+//
+// Each list page mounts its own provider, so navigating into a document and
+// coming back would otherwise remount the provider and drop the user's search
+// term and filters. Keep the last query state per module (scoped to the tenant
+// connection it was captured with) so returning to the list restores it.
+
+const queryStateCache = new Map<
+  ModuleScope,
+  { tenantClient: unknown; state: DocumentQueryState }
+>();
+
+function getCachedState(
+  module: ModuleScope,
+  tenantClient: unknown,
+): DocumentQueryState | null {
+  const cached = queryStateCache.get(module);
+  if (!cached || cached.tenantClient !== tenantClient) return null;
+  return cached.state;
+}
+
 // --- Initial State Factory ---
 
 function getInitialState(module: ModuleScope): DocumentQueryState {
@@ -109,8 +130,14 @@ interface DocumentQueryProviderProps {
 
 export function DocumentQueryProvider({ module, children }: DocumentQueryProviderProps) {
   const { tenantClient } = useEntity();
-  const initialState = useMemo(() => getInitialState(module), [module]);
-  const [state, rawDispatch] = useReducer(queryReducer, initialState);
+  const [state, rawDispatch] = useReducer(queryReducer, undefined, () => {
+    return getCachedState(module, tenantClient) ?? getInitialState(module);
+  });
+
+  // Remember the latest query state so a remount (back from a document) keeps it.
+  useEffect(() => {
+    queryStateCache.set(module, { tenantClient, state });
+  }, [module, tenantClient, state]);
   const [results, setResults] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,12 +149,13 @@ export function DocumentQueryProvider({ module, children }: DocumentQueryProvide
     (action: QueryAction<any>) => {
       if (action.type === "RESET") {
         const fresh = getInitialState(module);
+        queryStateCache.set(module, { tenantClient, state: fresh });
         rawDispatch({ type: "PATCH", payload: fresh });
       } else {
         rawDispatch(action);
       }
     },
-    [module]
+    [module, tenantClient]
   );
 
   // Fetch data when state changes
