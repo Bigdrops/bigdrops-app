@@ -9,6 +9,11 @@
       "type": "remote",
       "url": "https://api.cloudzyro.com/mcp",
       "enabled": true
+    },
+    "reui": {
+      "type": "remote",
+      "url": "https://mcp.reui.io",
+      "enabled": true
     }
   }
 }
