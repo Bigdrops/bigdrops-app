@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Clapperboard, ClipboardList, Cpu, FileText, LayoutDashboard, Network, PanelsTopLeft, Smartphone, Sparkles } from 'lucide-react'
+import { Clapperboard, ClipboardList, Cpu, Eye, FileText, LayoutDashboard, Network, PanelsTopLeft, Smartphone, Sparkles } from 'lucide-react'
 
 export interface DesignLabPreview {
   id: string
@@ -92,6 +92,16 @@ export const DESIGN_LAB_PREVIEWS: DesignLabPreview[] = [
     route: '/design-lab/bolu-infra',
     icon: Cpu,
     capabilities: ['3 approaches', '5 themes', 'Light/Dark', '6 viewports', 'Mock data'],
+  },
+  {
+    id: 'document-peek',
+    name: 'Document Peek',
+    eyebrow: 'Interaction',
+    description:
+      'Two long-press preview designs for document lists: an anchored peek card and a thumb-first peek sheet.',
+    route: '/design-lab/document-peek',
+    icon: Eye,
+    capabilities: ['2 designs', 'Long-press', '6 viewports', 'Mock data'],
   },
   {
     id: 'sidebar-lab',

@@ -18,7 +18,12 @@
   width: 100%;
 }
 
-[data-dlv-sim] .dlv-stage {
+/* Both attributes live on the same element (see `ViewportStage`), so the
+ * simulated scroll container must match the stage itself, not a descendant.
+ * The earlier `[data-dlv-sim] .dlv-stage` form never matched, which let a
+ * simulated width wider than the host clip its right-hand content — amounts,
+ * pills, and buttons included — with no way to reach it. */
+.dlv-stage[data-dlv-sim] {
   overflow-x: auto;
   overscroll-behavior-x: contain;
 }
@@ -28,10 +33,27 @@
   min-height: 100dvh;
 }
 
-[data-dlv-sim] .dlv-surface {
+/* The container is declared only while simulating. `container-type` implies
+ * layout containment, which would turn the surface into a containing block for
+ * `position: fixed` descendants in every preview that renders inside it.
+ * Experiments therefore pair this container with a host media query for the
+ * `actual` viewport, where no container exists.
+ *
+ * A phone-tier simulation wider than the host fills the host instead of
+ * forcing the stage to scroll sideways: a phone preview whose amounts and
+ * buttons sit past the right edge is not a preview. Wider tiers keep their
+ * documented width and scroll, because a 1440 px desktop shrunk into a phone
+ * would be a different composition, not a preview of that composition. */
+.dlv-stage[data-dlv-sim] .dlv-surface {
   width: var(--dlv-width, 100%);
   min-width: var(--dlv-width, 100%);
+  margin-inline: auto;
   container: dlv / inline-size;
+}
+
+.dlv-stage[data-dlv-sim][data-dlv-tier='phone'] .dlv-surface {
+  width: min(var(--dlv-width, 100%), 100%);
+  min-width: 0;
 }
 
 /* Compact viewport control. Sits inside the experiment's palette popover. */

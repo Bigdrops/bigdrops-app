@@ -90,6 +90,7 @@ const ColdLaunchThemeExperiment = lazy(() => import('@/pages/ColdLaunchThemeExpe
 const AndroidUpdateExperiment = lazy(() => import('@/pages/AndroidUpdateExperiment'))
 const BoluInfraExperiment = lazy(() => import('@/pages/BoluInfraExperiment'))
 const SidebarLabExperiment = lazy(() => import('@/pages/SidebarLabExperiment'))
+const DocumentPeekLab = lazy(() => import('@/pages/DocumentPeekLab'))
 const AccountingOverview = lazy(() => import('@/pages/accounting/AccountingOverview'))
 const Accounts = lazy(() => import('@/pages/accounting/Accounts'))
 const Periods = lazy(() => import('@/pages/accounting/Periods'))
@@ -360,6 +361,7 @@ export default function AppShell({ session, profile, onProfileUpdate }: AppShell
           <Route path="/design-lab/android-update" element={withBoundary(<AndroidUpdateExperiment />)} />
           <Route path="/design-lab/bolu-infra" element={withBoundary(<BoluInfraExperiment />)} />
           <Route path="/design-lab/sidebar-lab" element={withBoundary(<SidebarLabExperiment />)} />
+          <Route path="/design-lab/document-peek" element={withBoundary(<DocumentPeekLab />)} />
           <Route path="/accounting" element={withBoundary(<AccountingOverview />)} />
           <Route path="/accounting/accounts" element={withBoundary(<Accounts />)} />
           <Route path="/accounting/periods" element={withBoundary(<Periods />)} />
