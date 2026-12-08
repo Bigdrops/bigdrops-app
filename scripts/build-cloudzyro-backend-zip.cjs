@@ -51,19 +51,20 @@ function assertRegularFile(filePath, label, required = true) {
 
 /**
  * Recursively copies a directory into the staging folder while excluding
- * forbidden environment/secret files.
+ * forbidden environment/secret files and anything the caller marks as excluded.
  */
-function copyDir(src, dest) {
+function copyDir(src, dest, shouldSkip = () => false) {
   assertRealDirectory(src, src);
   fs.mkdirSync(dest, { recursive: true });
   const entries = fs.readdirSync(src, { withFileTypes: true });
   for (const entry of entries) {
     if (isForbiddenEnvFile(entry.name)) continue;
-    if (entry.isSymbolicLink()) continue;
     const srcPath = path.join(src, entry.name);
+    if (shouldSkip(srcPath)) continue;
     const destPath = path.join(dest, entry.name);
+    if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
-      copyDir(srcPath, destPath);
+      copyDir(srcPath, destPath, shouldSkip);
     } else if (entry.isFile()) {
       fs.copyFileSync(srcPath, destPath);
     }
@@ -113,7 +114,9 @@ function buildCloudzyroBackendZip(options = {}) {
 
     // Copy directories: api, src, public (forbidden .env* files are filtered out)
     copyDir(path.join(sourceRoot, 'api'), path.join(stageDir, 'api'));
-    copyDir(path.join(sourceRoot, 'src'), path.join(stageDir, 'src'));
+    // Test sources are not part of the server runtime; keep them out of the archive.
+    const testsDir = path.join(sourceRoot, 'src', 'tests');
+    copyDir(path.join(sourceRoot, 'src'), path.join(stageDir, 'src'), (fullPath) => fullPath === testsDir);
     copyDir(path.join(sourceRoot, 'public'), path.join(stageDir, 'public'));
 
     if (fs.existsSync(zipPath)) {

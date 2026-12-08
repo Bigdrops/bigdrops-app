@@ -172,6 +172,159 @@ The start command comes from the `start` script in the uploaded `package.json` (
 
 `UNKNOWN`: This guide cannot inspect whether Cloudzyro runs `bun install` with or without `--frozen-lockfile` when `bun.lock` is absent. Prior builds succeeded with `bun.lock` omitted.
 
+### 4.6 Redeploy triggers
+
+`OBSERVATION`: Cloudzyro runs the archive with `bun server.ts` (see [`package.backend.json`](../../package.backend.json)), so the server entry points are `server.ts` and the `api/*.ts` handlers it routes to. The import graph below was traced on **2026-12-08** at commit `3678950dbd1ca3fc7cca450ec700aef5a46cdbc7`.
+
+**Rule:** a change to any file reachable from the entry points requires a Cloudzyro redeploy. A change to a client-only file (one that is not reachable) does not.
+
+**Entry points:** `server.ts`, `api/bolu-chat.ts`, `api/bolu-save.ts`, `api/bolu-approve.ts`, `api/bolu-provider-config.ts`, `api/ai-usage.ts`, `api/upload-payment-attachment.ts`, `api/edit-payment-caption.ts`.
+
+**Reachable set:** 123 files. Each line is `file | import chain from the entry point` - the shortest path found by a breadth-first trace of every relative and `@/` import (`@/` is `src/`); package imports are not followed.
+
+```text
+api/ai-usage.ts | api/ai-usage.ts
+api/bolu-approve.ts | api/bolu-approve.ts
+api/bolu-chat.ts | api/bolu-chat.ts
+api/bolu-provider-config.ts | api/bolu-provider-config.ts
+api/bolu-save.ts | api/bolu-save.ts
+api/edit-payment-caption.ts | api/edit-payment-caption.ts
+api/upload-payment-attachment.ts | api/upload-payment-attachment.ts
+server.ts | server.ts
+src/assets/pdf-fonts/Caveat-Bold.woff | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts > src/lib/pdfDesignPreset.ts > src/lib/pdfFillableFonts.ts > src/assets/pdf-fonts/Caveat-Bold.woff
+src/assets/pdf-fonts/Caveat-Regular.woff | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts > src/lib/pdfDesignPreset.ts > src/lib/pdfFillableFonts.ts > src/assets/pdf-fonts/Caveat-Regular.woff
+src/components/pdf/core/richText.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/components/pdf/core/richText.ts
+src/components/pdf/industryAdapter.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts
+src/components/pdf/table.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/table.ts
+src/components/pdf/types.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/types.ts
+src/components/quotation/exportQuotationCsv.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/components/quotation/exportQuotationCsv.ts
+src/domain/audit/auditTypes.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/cps/audit.ts > src/domain/audit/auditTypes.ts
+src/domain/cps/audit.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/cps/audit.ts
+src/domain/cps/auditDiff.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/cps/audit.ts > src/domain/cps/auditDiff.ts
+src/domain/cps/lineage.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/cps/lineage.ts
+src/domain/cps/lineageStore.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/cps/lineageStore.ts
+src/domain/cps/types.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/cps/audit.ts > src/domain/cps/auditDiff.ts > src/domain/cps/types.ts
+src/domain/document/amountInWords.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/projections/index.ts > src/domain/invoice/projections/financialProjection.ts > src/domain/document/amountInWords.ts
+src/domain/document/pdfSummaryLabels.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/projections/index.ts > src/domain/invoice/projections/financialProjection.ts > src/domain/document/pdfSummaryLabels.ts
+src/domain/documentConversion.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/documentConversion.ts
+src/domain/documentMedia.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/normalize.ts > src/domain/documentMedia.ts
+src/domain/documentNumbering.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/documentNumbering.ts
+src/domain/financial/resolveFinancialColumns.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/quotation/index.ts > src/domain/quotation/normalize.ts > src/domain/financial/resolveFinancialColumns.ts
+src/domain/import/promptGenerator.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/importAdapter.ts > src/domain/import/promptGenerator.ts
+src/domain/import/types.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/importAdapter.ts > src/domain/import/types.ts
+src/domain/invoice/additionalFields.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/additionalFields.ts
+src/domain/invoice/advanceChildFlow.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/advanceChildFlow.ts
+src/domain/invoice/advanceConfig.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/advanceConfig.ts
+src/domain/invoice/advanceMetadata.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/advanceMetadata.ts
+src/domain/invoice/advanceSummary.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/projections/index.ts > src/domain/invoice/projections/financialProjection.ts > src/domain/invoice/advanceSummary.ts
+src/domain/invoice/calculations.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/calculations.ts
+src/domain/invoice/columns.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/columns.ts
+src/domain/invoice/factories.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/factories.ts
+src/domain/invoice/financialState.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/projections/index.ts > src/domain/invoice/projections/financialProjection.ts > src/domain/invoice/financialState.ts
+src/domain/invoice/importAdapter.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/importAdapter.ts
+src/domain/invoice/index.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts
+src/domain/invoice/normalize.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/normalize.ts
+src/domain/invoice/previewModel.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts
+src/domain/invoice/projections/contentProjection.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/projections/index.ts > src/domain/invoice/projections/contentProjection.ts
+src/domain/invoice/projections/financialProjection.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/projections/index.ts > src/domain/invoice/projections/financialProjection.ts
+src/domain/invoice/projections/index.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/projections/index.ts
+src/domain/invoice/projections/lineItemResolvers.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts > src/domain/invoice/projections/lineItemResolvers.ts
+src/domain/invoice/projections/partyProjection.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/projections/index.ts > src/domain/invoice/projections/partyProjection.ts
+src/domain/invoice/renderTypes.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/domain/invoice/renderTypes.ts
+src/domain/invoice/types.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/index.ts > src/domain/invoice/types.ts
+src/domain/pdf/resolver/commercial/purchaseOrderPreparedContract.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts > src/domain/pdf/resolver/commercial/purchaseOrderPreparedContract.ts
+src/domain/prefixConstants.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/prefixConstants.ts
+src/domain/quotation/importAdapter.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/quotation/index.ts > src/domain/quotation/importAdapter.ts
+src/domain/quotation/index.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/quotation/index.ts
+src/domain/quotation/normalize.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/quotation/index.ts > src/domain/quotation/normalize.ts
+src/domain/quotation/types.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/quotation/index.ts > src/domain/quotation/types.ts
+src/domain/search/types.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-data.ts > src/modules/search/documentSearchService.ts > src/domain/search/types.ts
+src/domain/table-document/types.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/cps/lineage.ts > src/domain/table-document/types.ts
+src/domain/tenant/companyIdentity.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js > src/lib/tenant/contexts.tsx > src/domain/tenant/tenantCreation.ts > src/domain/tenant/companyIdentity.ts
+src/domain/tenant/tenantCreation.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js > src/lib/tenant/contexts.tsx > src/domain/tenant/tenantCreation.ts
+src/domain/tenant/tenantGate.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js > src/lib/tenant/contexts.tsx > src/domain/tenant/tenantGate.ts
+src/hooks/useSafeAsyncTask.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js > src/hooks/useSafeAsyncTask.ts
+src/hooks/useSettings.js | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js
+src/lib/ai-assistant/bolu-approval-token.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-approval-token.ts
+src/lib/ai-assistant/bolu-audit.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/lib/ai-assistant/bolu-audit.ts
+src/lib/ai-assistant/bolu-auth.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-auth.ts
+src/lib/ai-assistant/bolu-capabilities.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-capabilities.ts
+src/lib/ai-assistant/bolu-commercial-derivation.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-formatting.ts > src/lib/ai-assistant/bolu-runtime.ts > src/lib/ai-assistant/bolu-proposal-engine.ts > src/lib/ai-assistant/bolu-commercial-derivation.ts
+src/lib/ai-assistant/bolu-commercial-language.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-commercial-language.ts
+src/lib/ai-assistant/bolu-commercial-state.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-operations.ts > src/lib/ai-assistant/bolu-commercial-state.ts
+src/lib/ai-assistant/bolu-context.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-capabilities.ts > src/lib/ai-assistant/bolu-context.ts
+src/lib/ai-assistant/bolu-data.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-data.ts
+src/lib/ai-assistant/bolu-document-ops.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/lib/ai-assistant/bolu-document-ops.ts
+src/lib/ai-assistant/bolu-document-service.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts
+src/lib/ai-assistant/bolu-formatting.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-formatting.ts
+src/lib/ai-assistant/bolu-intelligence.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/lib/ai-assistant/bolu-intelligence.ts
+src/lib/ai-assistant/bolu-mock-provider.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-mock-provider.ts
+src/lib/ai-assistant/bolu-operations.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-operations.ts
+src/lib/ai-assistant/bolu-presentation.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/lib/ai-assistant/bolu-presentation.ts
+src/lib/ai-assistant/bolu-prompt.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts
+src/lib/ai-assistant/bolu-proposal-engine.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-formatting.ts > src/lib/ai-assistant/bolu-runtime.ts > src/lib/ai-assistant/bolu-proposal-engine.ts
+src/lib/ai-assistant/bolu-proposal-integrity.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-proposal-integrity.ts
+src/lib/ai-assistant/bolu-provider.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-provider.ts
+src/lib/ai-assistant/bolu-reducer.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-formatting.ts > src/lib/ai-assistant/bolu-runtime.ts > src/lib/ai-assistant/bolu-reducer.ts
+src/lib/ai-assistant/bolu-runtime.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-formatting.ts > src/lib/ai-assistant/bolu-runtime.ts
+src/lib/ai-assistant/bolu-secret-vault.ts | api/bolu-provider-config.ts > src/lib/ai-assistant/bolu-secret-vault.ts
+src/lib/ai-assistant/bolu-task-ownership.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-formatting.ts > src/lib/ai-assistant/bolu-runtime.ts > src/lib/ai-assistant/bolu-proposal-engine.ts > src/lib/ai-assistant/bolu-task-ownership.ts
+src/lib/ai-assistant/bolu-transport-errors.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-formatting.ts > src/lib/ai-assistant/bolu-runtime.ts > src/lib/ai-assistant/bolu-transport.ts > src/lib/ai-assistant/bolu-transport-errors.ts
+src/lib/ai-assistant/bolu-transport.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-formatting.ts > src/lib/ai-assistant/bolu-runtime.ts > src/lib/ai-assistant/bolu-transport.ts
+src/lib/ai-assistant/bolu-usage-ledger.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-usage-ledger.ts
+src/lib/ai-assistant/connection-vault.ts | api/bolu-provider-config.ts > src/lib/ai-assistant/connection-vault.ts
+src/lib/ai-assistant/openrouter-pricing.ts | api/bolu-chat.ts > src/lib/ai-assistant/routing/bolu-alternative-discovery.ts > src/lib/ai-assistant/openrouter-pricing.ts
+src/lib/ai-assistant/protocol.ts | api/bolu-chat.ts > src/lib/ai-assistant/provider-adapters.ts > src/lib/ai-assistant/protocol.ts
+src/lib/ai-assistant/provider-adapters.ts | api/bolu-chat.ts > src/lib/ai-assistant/provider-adapters.ts
+src/lib/ai-assistant/provider-catalog.ts | api/bolu-provider-config.ts > src/lib/ai-assistant/provider-catalog.ts
+src/lib/ai-assistant/provider-security.ts | api/bolu-provider-config.ts > src/lib/ai-assistant/provider-security.ts
+src/lib/ai-assistant/routing/bolu-account-pool.ts | api/bolu-chat.ts > src/lib/ai-assistant/routing/bolu-account-pool.ts
+src/lib/ai-assistant/routing/bolu-alternative-discovery.ts | api/bolu-chat.ts > src/lib/ai-assistant/routing/bolu-alternative-discovery.ts
+src/lib/ai-assistant/routing/bolu-balance-sync.ts | api/bolu-provider-config.ts > src/lib/ai-assistant/routing/bolu-balance-sync.ts
+src/lib/ai-assistant/routing/bolu-error-classifier.ts | api/bolu-chat.ts > src/lib/ai-assistant/routing/bolu-error-classifier.ts
+src/lib/ai-assistant/routing/bolu-policy-router.ts | api/bolu-chat.ts > src/lib/ai-assistant/routing/bolu-policy-router.ts
+src/lib/ai-assistant/routing/bolu-provider-catalog.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-provider.ts > src/lib/ai-assistant/routing/bolu-provider-catalog.ts
+src/lib/attachmentTypes.ts | api/edit-payment-caption.ts > src/lib/attachmentTypes.ts
+src/lib/audit.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/lib/audit.ts
+src/lib/Calculations.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/lib/Calculations.ts
+src/lib/commercialRichText.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-operations.ts > src/lib/commercialRichText.ts
+src/lib/formatters/money.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/lib/formatters/money.ts
+src/lib/formatters/pdfCurrency.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts > src/lib/formatters/pdfCurrency.ts
+src/lib/json/safeParseJson.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/domain/invoice/advanceMetadata.ts > src/lib/json/safeParseJson.ts
+src/lib/native/capacitor.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/components/quotation/exportQuotationCsv.ts > src/lib/native/fileDownload.ts > src/lib/native/capacitor.ts
+src/lib/native/fileDownload.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/components/quotation/exportQuotationCsv.ts > src/lib/native/fileDownload.ts
+src/lib/pdfDesignPreset.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts > src/lib/pdfDesignPreset.ts
+src/lib/pdfFillableFonts.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts > src/lib/pdfDesignPreset.ts > src/lib/pdfFillableFonts.ts
+src/lib/pdfSharedFonts.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/domain/invoice/previewModel.ts > src/components/pdf/industryAdapter.ts > src/lib/pdfDesignPreset.ts > src/lib/pdfSharedFonts.ts
+src/lib/tenant/contexts.tsx | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js > src/lib/tenant/contexts.tsx
+src/lib/tenant/entityContext.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js > src/lib/tenant/contexts.tsx > src/lib/tenant/entityContext.ts
+src/lib/tenant/settingsCache.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js > src/lib/tenant/settingsCache.ts
+src/lib/tenantClient.ts | api/bolu-save.ts > src/lib/tenantClient.ts
+src/lib/withUniqueRetry.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/lib/withUniqueRetry.ts
+src/modules/invoices/services/telegramService.ts | api/upload-payment-attachment.ts > src/modules/invoices/services/telegramService.ts
+src/modules/search/documentSearchService.ts | api/bolu-chat.ts > src/lib/ai-assistant/bolu-prompt.ts > src/lib/ai-assistant/bolu-data.ts > src/modules/search/documentSearchService.ts
+src/pages/view-quotation-actions.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts
+src/supabase.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/hooks/useSettings.js > src/supabase.ts
+src/utils/csvDocumentSummary.ts | api/bolu-save.ts > src/lib/ai-assistant/bolu-document-service.ts > src/pages/view-quotation-actions.ts > src/components/quotation/exportQuotationCsv.ts > src/utils/csvDocumentSummary.ts
+```
+
+**Client-only files in the current worktree (no Cloudzyro redeploy):**
+
+- `src/components/ai-assistant/chat/BoluChatWorkspace.tsx`, `assistant-chat-thread.tsx`, `assistant-model-negotiation.tsx`
+- `src/components/app/AppShell.tsx`, `src/components/ui/toaster.tsx`, `src/components/ui/pagination.tsx`
+- `src/context/DocumentQueryContext.tsx`, `src/lib/designLabPreviews.ts`
+- `src/lib/ai-assistant/hooks/useBoluConversations.ts`, `src/lib/ai-assistant/hooks/useBoluThread.ts`
+- `src/lib/ai-assistant/bolu-auto-switch.ts`, `src/lib/ai-assistant/bolu-send-queue.ts`, `src/lib/ai-assistant/bolu-generation.ts`
+- `src/pages/settings/SystemLogPager.tsx`, `src/pages/DocumentPeekLab.tsx`, `src/components/design-lab/document-peek-lab/`
+- Tests: `src/tests/ai-assistant/bolu-capabilities.test.js`, `src/tests/ai-assistant/bolu-auto-switch-bound.test.ts`
+- Tooling/config/docs (not imported by the server): `opencode.json`, `build_file.py`, `write_file.js`, `.perch/mcp.json.bak`, `.peek-lab-harness/`, `.sidebar-lab-harness/`, `docs/reports/`
+
+**Operator checklist:**
+
+1. Before each deploy, run the import trace from the entry points above (or diff against the list in this section) and check `git status --short`.
+2. If any reachable file changed since the last archive build, redeploy Cloudzyro (section 4.4/4.5).
+3. If only client-only files changed, no Cloudzyro redeploy is needed; ship the frontend through Vercel instead.
+
 ---
 
 ## 5. Environment Variables
