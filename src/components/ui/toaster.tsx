@@ -211,14 +211,32 @@ export function Toaster() {
     toastStore.dismiss(id)
   }, [])
 
+  // Pause-on-hover is a pointer affordance. Touch taps emit synthesized
+  // mouseenter without a matching mouseleave, which used to latch isHovered
+  // true and stop every auto-dismiss timer for the rest of the session.
+  const handlePointerEnter = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return
+    setIsHovered(true)
+  }, [])
+
+  const handlePointerLeave = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return
+    setIsHovered(false)
+  }, [])
+
+  const handlePointerDownCapture = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') setIsHovered(false)
+  }, [])
+
   if (toasts.length === 0) return null
 
   const visibleToasts = toasts.slice(0, 3)
 
   return (
     <div
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onPointerEnter={handlePointerEnter}
+      onPointerLeave={handlePointerLeave}
+      onPointerDownCapture={handlePointerDownCapture}
       className="pointer-events-none fixed inset-x-0 bottom-[84px] z-[9999] flex flex-col items-center justify-end px-4 sm:bottom-8"
       style={{
         paddingBottom: 'env(safe-area-inset-bottom, 0px)',
