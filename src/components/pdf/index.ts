@@ -356,11 +356,10 @@ export async function generateCsrPdfcnPdf(request: {
 }
 
 export { isPdfcnCsrTemplate } from './pdfcn'
-export { IndustrialFormeDocument } from './forme/IndustrialFormeDocument'
-export { IndustryFormeDocument } from './forme/IndustryFormeDocument'
-export { LandscapeFormeDocument } from './forme/LandscapeFormeDocument'
-export { MinimalFormeDocument } from './forme/MinimalFormeDocument'
-export { EvergreenFormeDocument } from './forme/EvergreenFormeDocument'
+// The forme documents are intentionally NOT re-exported here. A static
+// re-export defeats the dynamic import() calls above and in
+// domain/cps/pdfDownloadHandler.ts, pulling every template into one chunk.
+// Import them from './forme/<Name>' directly.
 export {
   buildPdfRowCells,
   buildPdfTableColumns,

@@ -1,6 +1,14 @@
 import * as React from 'react'
 import { HiSparkles } from 'react-icons/hi2'
-import { OpenAI, DeepSeek, Qwen, Moonshot, ModelIcon } from '@lobehub/icons'
+// Per-icon subpath imports. The package barrel (`@lobehub/icons`) re-exports
+// every brand plus ModelIcon's full model map, which pulled ~1.7 MB of unused
+// provider SVGs into the import-sheet chunk.
+import OpenAI from '@lobehub/icons/es/OpenAI'
+import DeepSeek from '@lobehub/icons/es/DeepSeek'
+import Qwen from '@lobehub/icons/es/Qwen'
+import Moonshot from '@lobehub/icons/es/Moonshot'
+import Gemini from '@lobehub/icons/es/Gemini'
+import Claude from '@lobehub/icons/es/Claude'
 import { cn } from '@/lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { AppLauncher } from '@capacitor/app-launcher'
@@ -97,11 +105,11 @@ function ProviderIcon({ providerId }: { providerId: string }) {
 
   switch (providerId) {
     case 'gemini':
-      return <ModelIcon model="gemini" size={size} type="color" />
+      return <Gemini.Color size={size} />
     case 'chatgpt':
       return <OpenAI size={size} style={{ color: OpenAI.colorPrimary }} />
     case 'claude':
-      return <ModelIcon model="claude" size={size} type="color" />
+      return <Claude.Color size={size} />
     case 'deepseek':
       return <DeepSeek.Color size={size} />
     case 'qwen':

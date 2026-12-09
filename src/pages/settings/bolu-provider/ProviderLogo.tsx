@@ -1,23 +1,23 @@
 import type { ComponentType } from 'react'
-import {
-  Anthropic,
-  Cerebras,
-  Cohere,
-  DeepSeek,
-  Fireworks,
-  Gemini,
-  Grok,
-  Groq,
-  Mistral,
-  Moonshot,
-  Nvidia,
-  OpenAI,
-  OpenRouter,
-  Qiniu,
-  Qwen,
-  Together,
-  Zhipu,
-} from '@lobehub/icons'
+// Per-icon subpath imports. The package barrel (`@lobehub/icons`) re-exports
+// every brand plus ModelIcon's full model map; importing from it pulled the
+// entire icon set into the bundle.
+import Anthropic from '@lobehub/icons/es/Anthropic'
+import Cerebras from '@lobehub/icons/es/Cerebras'
+import Cohere from '@lobehub/icons/es/Cohere'
+import DeepSeek from '@lobehub/icons/es/DeepSeek'
+import Fireworks from '@lobehub/icons/es/Fireworks'
+import Gemini from '@lobehub/icons/es/Gemini'
+import Grok from '@lobehub/icons/es/Grok'
+import Groq from '@lobehub/icons/es/Groq'
+import Mistral from '@lobehub/icons/es/Mistral'
+import Nvidia from '@lobehub/icons/es/Nvidia'
+import OpenAI from '@lobehub/icons/es/OpenAI'
+import OpenRouter from '@lobehub/icons/es/OpenRouter'
+import Qiniu from '@lobehub/icons/es/Qiniu'
+import Qwen from '@lobehub/icons/es/Qwen'
+import Together from '@lobehub/icons/es/Together'
+import Zhipu from '@lobehub/icons/es/Zhipu'
 import { Cpu, Server } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import zroMark from '@/assets/providers/zro-mark-black.png'
