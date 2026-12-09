@@ -24,6 +24,10 @@ import { DocumentQueryProvider, useDocumentQuery } from '@/context/DocumentQuery
 import QueryFilterOverlay from '@/components/query/QueryFilterOverlay'
 import { ContextualExportDropdown } from '@/components/export/ContextualExportDropdown'
 import { useEntity } from '@/lib/tenant/contexts'
+import { useDocumentPeek } from '@/components/document-peek/use-document-peek'
+import { DocumentPeekSheet } from '@/components/document-peek/DocumentPeekSheet'
+import type { PeekDocument } from '@/components/document-peek/types'
+import { toPeekLineItems } from '@/components/document-peek/types'
 
 type FilterTab = 'all' | 'internal' | 'external'
 
@@ -48,6 +52,11 @@ function WaybillsContent() {
   const [pendingAttachInvoice, setPendingAttachInvoice] = useState<{ id: string; invoice_number?: string | null } | null>(null)
 
   const waybills = results as Waybill[]
+
+  // ─── Hold-to-preview (Design B peek sheet) ────────────────────────────────
+  // Waybill items already live in the row's `items` JSONB and carry no money,
+  // so they are handed to the peek through bind() and never re-fetched.
+  const documentPeek = useDocumentPeek(async () => [])
 
   const filteredWaybills = useMemo(() => {
     return filterTab === 'all' ? waybills : waybills.filter(w => w.type === filterTab)
@@ -206,22 +215,44 @@ function WaybillsContent() {
         renderRow={(w) => {
           const tone = getStatusTone(w.status)
           const statusClasses = getStatusClasses(tone)
+          const id = String(w.id ?? '')
+          const statusLabel = formatStatusLabel(w.status, { fallback: 'open' })
+          const peekDocument: PeekDocument = {
+            id,
+            kind: 'Waybill',
+            number: w.waybill_number || 'Waybill',
+            title: null,
+            client: w.client_name || null,
+            status: statusLabel,
+            tone,
+            amount: 0,
+            showAmounts: false,
+            route: `/waybills/${id}`,
+          }
+
           return (
-            <ModuleRowCard
-              key={w.id}
-              title={w.client_name || 'No client / internal movement'}
-              subtitle={`${w.waybill_number || '—'} · ${w.delivery_location || 'No location'}`}
-              tertiary={
-                <div className="flex flex-col gap-0.5">
-                  <div>{formatWaybillDate(w.date)}{w.vehicle_plate ? ` · ${w.vehicle_plate}` : ''}</div>
-                  {!w.project_id && <div className="font-bold text-primary">Project link pending</div>}
-                </div>
-              }
-              statusLabel={formatStatusLabel(w.status, { fallback: 'open' })}
-              statusClassName={statusClasses}
-              onClick={() => navigate(`/waybills/${w.id}`)}
-              onActionClick={() => setActiveWaybill(w)}
-            />
+            <div
+              key={id}
+              data-peek-id={id}
+              data-document-id={id}
+              className="bd-peek-hold"
+              {...documentPeek.bind(peekDocument, toPeekLineItems(w.items))}
+            >
+              <ModuleRowCard
+                title={w.client_name || 'No client / internal movement'}
+                subtitle={`${w.waybill_number || '—'} · ${w.delivery_location || 'No location'}`}
+                tertiary={
+                  <div className="flex flex-col gap-0.5">
+                    <div>{formatWaybillDate(w.date)}{w.vehicle_plate ? ` · ${w.vehicle_plate}` : ''}</div>
+                    {!w.project_id && <div className="font-bold text-primary">Project link pending</div>}
+                  </div>
+                }
+                statusLabel={statusLabel}
+                statusClassName={statusClasses}
+                onClick={() => navigate(`/waybills/${id}`)}
+                onActionClick={() => setActiveWaybill(w)}
+              />
+            </div>
           )
         }}
         emptyState={
@@ -235,6 +266,18 @@ function WaybillsContent() {
       />
 
       <MobileFab onClick={() => navigate('/waybills/new')} ariaLabel="Create waybill" />
+      <DocumentPeekSheet
+        document={documentPeek.document}
+        items={documentPeek.items}
+        itemsState={documentPeek.itemsState}
+        onOpen={() => {
+          const route = documentPeek.document?.route
+          if (!route) return
+          documentPeek.dismiss()
+          navigate(route)
+        }}
+        onDismiss={documentPeek.dismiss}
+      />
       <InvoiceListActionSheet
         open={Boolean(activeWaybill) && !archiveId && !deleteId} onOpenChange={(open) => { if (!open) setActiveWaybill(null) }}
         eyebrow={activeWaybill ? (activeWaybill.type === 'internal' ? 'Internal Waybill' : 'External Waybill') : 'Waybill'}

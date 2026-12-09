@@ -18,11 +18,16 @@ import ModuleShell from '@/components/layout/ModuleShell'
 import ModuleRowCard from '@/components/layout/ModuleRowCard'
 import { SkeletonRow } from '@/components/loading/AppLoadingStates'
 import InvoiceListActionSheet from '@/components/invoice/InvoiceListActionSheet'
+import { useDocumentPeek } from '@/components/document-peek/use-document-peek'
+import { DocumentPeekSheet } from '@/components/document-peek/DocumentPeekSheet'
+import { toPeekLineItems, type PeekDocument } from '@/components/document-peek/types'
+import type { StatusTone } from '@/lib/statusTheme'
 
 import { Archive, Eye, Pencil, RotateCcw, ShoppingCart } from 'lucide-react'
 import {
   archivePurchaseOrder,
   listPurchaseOrders,
+  loadPurchaseOrderItems,
   restorePurchaseOrder,
 } from '@/modules/purchase-order/purchaseOrderService'
 import { matchesPurchaseOrderQuery } from '@/domain/purchase-order/formAdapter'
@@ -44,6 +49,23 @@ function isArchivedPurchaseOrder(purchaseOrder: PurchaseOrder): boolean {
 function getPurchaseOrderStatusLabel(purchaseOrder: PurchaseOrder): string {
   if (isArchivedPurchaseOrder(purchaseOrder)) return 'Archived'
   return PURCHASE_ORDER_STATUS_LABELS[purchaseOrder.status] ?? purchaseOrder.status
+}
+
+/** Status tone for the peek pill. The row badge classes are separate. */
+function peekTone(purchaseOrder: PurchaseOrder): StatusTone {
+  if (isArchivedPurchaseOrder(purchaseOrder)) return 'neutral'
+  switch (purchaseOrder.status as PurchaseOrderStatus) {
+    case 'draft':
+      return 'warning'
+    case 'issued':
+      return 'info'
+    case 'closed':
+      return 'success'
+    case 'cancelled':
+      return 'danger'
+    default:
+      return 'neutral'
+  }
 }
 
 function statusBadgeClassName(purchaseOrder: PurchaseOrder): string {
@@ -80,6 +102,14 @@ export default function PurchaseOrders() {
   const [isMutating, setIsMutating] = useState(false)
 
   const navigate = useNavigate()
+
+  // ─── Hold-to-preview (Design B peek sheet) ────────────────────────────────
+  const loadPurchaseOrderPeekItems = useCallback(
+    async (peeked: PeekDocument) =>
+      toPeekLineItems(await loadPurchaseOrderItems(tenantClient, peeked.id)),
+    [tenantClient],
+  )
+  const documentPeek = useDocumentPeek(loadPurchaseOrderPeekItems)
 
   useEffect(() => {
     let mounted = true
@@ -231,18 +261,39 @@ export default function PurchaseOrders() {
         hasActiveFilters={status !== 'Active'}
         onResetFilters={() => setStatus('Active')}
         records={loading ? [] : filtered}
-        renderRow={(purchaseOrder) => (
-          <ModuleRowCard
-            key={purchaseOrder.id}
-            title={purchaseOrder.po_number}
-            subtitle={purchaseOrder.supplier_name || 'No supplier'}
-            tertiary={`${purchaseOrder.po_date || ''} · ${formatCurrency(purchaseOrder.total)}`}
-            statusLabel={getPurchaseOrderStatusLabel(purchaseOrder)}
-            statusClassName={statusBadgeClassName(purchaseOrder)}
-            onClick={() => navigate(`/purchase-orders/${purchaseOrder.id}`)}
-            onActionClick={() => setActivePurchaseOrder(purchaseOrder)}
-          />
-        )}
+        renderRow={(purchaseOrder) => {
+          const id = String(purchaseOrder.id ?? '')
+          const peekDocument: PeekDocument = {
+            id,
+            kind: 'Purchase order',
+            number: purchaseOrder.po_number,
+            client: purchaseOrder.supplier_name || null,
+            status: getPurchaseOrderStatusLabel(purchaseOrder),
+            tone: peekTone(purchaseOrder),
+            amount: Number(purchaseOrder.total || 0),
+            route: `/purchase-orders/${id}`,
+          }
+
+          return (
+            <div
+              key={id}
+              data-peek-id={id}
+              data-document-id={id}
+              className="bd-peek-hold"
+              {...documentPeek.bind(peekDocument)}
+            >
+              <ModuleRowCard
+                title={purchaseOrder.po_number}
+                subtitle={purchaseOrder.supplier_name || 'No supplier'}
+                tertiary={`${purchaseOrder.po_date || ''} · ${formatCurrency(purchaseOrder.total)}`}
+                statusLabel={getPurchaseOrderStatusLabel(purchaseOrder)}
+                statusClassName={statusBadgeClassName(purchaseOrder)}
+                onClick={() => navigate(`/purchase-orders/${id}`)}
+                onActionClick={() => setActivePurchaseOrder(purchaseOrder)}
+              />
+            </div>
+          )
+        }}
         emptyState={
           <div className="flex flex-col items-center justify-center gap-4 rounded-[var(--bd-overlay-radius)] border border-dashed border-border bg-card/50 py-16 text-center shadow-inner">
             <div className="mx-auto grid h-14 w-14 place-items-center rounded-[var(--bd-radius-lg)] bg-muted text-muted-foreground">
@@ -273,6 +324,19 @@ export default function PurchaseOrders() {
       </ModuleShell>
 
       {canCreate && <MobileFab onClick={() => navigate('/purchase-orders/new')} ariaLabel="Create purchase order" />}
+
+      <DocumentPeekSheet
+        document={documentPeek.document}
+        items={documentPeek.items}
+        itemsState={documentPeek.itemsState}
+        onOpen={() => {
+          const route = documentPeek.document?.route
+          if (!route) return
+          documentPeek.dismiss()
+          navigate(route)
+        }}
+        onDismiss={documentPeek.dismiss}
+      />
 
       <ConfirmActionDialog
         open={purchaseOrderToArchive !== null}

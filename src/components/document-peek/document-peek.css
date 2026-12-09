@@ -1,0 +1,115 @@
+/* Production document peek sheet (Design B).
+ *
+ * Motion comes from the approved libraries:
+ * - Kinetics glide `cubic-bezier(0.16, 1, 0.3, 1)` on the sheet entrance,
+ * - a short opacity fade on the scrim.
+ *
+ * Composition: bottom sheet on a phone (thumb reach, grab handle, 70 dvh cap),
+ * right-docked panel from 640 px up, where a thumb sheet would stretch across
+ * a desktop surface. Positioning is `fixed` so the sheet sits on the real
+ * viewport bottom edge above the app chrome, never inside a scroll container.
+ */
+
+.bd-peek-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgb(0 0 0 / 0.5);
+  animation: bd-peek-scrim-in 180ms ease-out both;
+}
+
+.bd-peek-sheet {
+  position: fixed;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 301;
+  display: flex;
+  flex-direction: column;
+  max-block-size: min(70dvh, 36rem);
+  overflow: hidden;
+  border-start-start-radius: 20px;
+  border-start-end-radius: 20px;
+  border-block-start: 1px solid hsl(var(--bd-border-strong));
+  box-shadow: 0 -12px 40px rgb(15 23 42 / 0.18);
+  animation: bd-peek-sheet-in 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.bd-peek-handle {
+  margin-inline: auto;
+  margin-block-start: 0.625rem;
+  inline-size: 100px;
+  block-size: 0.25rem;
+  flex: none;
+  border-radius: 9999px;
+  background: hsl(var(--bd-border-strong));
+}
+
+@keyframes bd-peek-sheet-in {
+  from {
+    opacity: 0.6;
+    transform: translateY(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes bd-peek-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Fold open, tablet, desktop: dock right at full height, capped width. */
+@media (min-width: 640px) {
+  .bd-peek-sheet {
+    inset-inline: auto 0;
+    inset-block: 0;
+    inline-size: min(384px, 100%);
+    max-block-size: none;
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+    border-block-start: 0;
+    border-inline-start: 1px solid hsl(var(--bd-border-strong));
+    box-shadow: -16px 0 40px rgb(15 23 42 / 0.14);
+    animation-name: bd-peek-side-in;
+  }
+
+  .bd-peek-handle {
+    display: none;
+  }
+}
+
+@keyframes bd-peek-side-in {
+  from {
+    opacity: 0.6;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* The hold target must not start a text selection or an Android callout. */
+.bd-peek-hold {
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.bd-peek-hold [role='button'] {
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bd-peek-sheet,
+  .bd-peek-scrim {
+    animation: none;
+  }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Archive,
@@ -50,6 +50,9 @@ import { useDocumentQuery } from '@/context/DocumentQueryContext'
 import QueryFilterOverlay from '@/components/query/QueryFilterOverlay'
 import { ContextualExportDropdown } from '@/components/export/ContextualExportDropdown'
 import ModuleRowCard from '@/components/layout/ModuleRowCard'
+import { useDocumentPeek } from '@/components/document-peek/use-document-peek'
+import { DocumentPeekSheet } from '@/components/document-peek/DocumentPeekSheet'
+import { toPeekLineItems, type PeekDocument } from '@/components/document-peek/types'
 import { useDocumentSearch } from '@/hooks/useDocumentSearch'
 import { uiSound } from '@/lib/uiSoundEvent'
 import { DocumentSearchResults } from '@/components/search/DocumentSearchResults'
@@ -64,6 +67,13 @@ export default function QuotationList() {
   const { settings } = useSettings()
   const { state, patchUpdate, reset, results: quotations, loading } = useDocumentQuery()
   const [showFilterOverlay, setShowFilterOverlay] = useState(false)
+
+  // ─── Hold-to-preview (Design B peek sheet) ────────────────────────────────
+  const loadQuotationPeekItems = useCallback(
+    async (peeked: PeekDocument) => toPeekLineItems(await loadQuotationItems(peeked.id, tenantClient)),
+    [tenantClient],
+  )
+  const documentPeek = useDocumentPeek(loadQuotationPeekItems)
 
   // ─── Document search platform ────────────────────────────────────────────
   const documentSearch = useDocumentSearch({ document_types: ['quotation'] })
@@ -339,21 +349,40 @@ export default function QuotationList() {
       classes.push("bg-bd-status-danger-bg text-bd-status-danger-text")
     }
 
+    const peekDocument: PeekDocument = {
+      id: quotation.id,
+      kind: 'Quotation',
+      number: quotation.quotation_number || 'Quotation',
+      title: quotation.quotation_title || null,
+      client: quotation.client_name || null,
+      status: labels.join(' · '),
+      tone: isOverdue ? 'danger' : getStatusTone(quotation.status),
+      amount: Number(quotation.total || 0),
+      route: `/quotations/${quotation.id}`,
+    }
+
     return (
-      <ModuleRowCard
+      <div
         key={quotation.id}
-        title={quotation.client_name || 'No client'}
-        subtitle={quotation.quotation_number || 'Quotation'}
-        tertiary={formatDisplayDate(quotation.issue_date, {
-          fallback: 'No date',
-          dateOptions: { day: '2-digit', month: 'short', year: 'numeric' },
-        })}
-        amount={formatNaira(quotation.total)}
-        statusLabel={labels}
-        statusClassName={classes}
-        onClick={() => navigate(`/quotations/${quotation.id}`)}
-        onActionClick={() => setActiveQuotation(quotation)}
-      />
+        data-peek-id={quotation.id}
+        data-document-id={quotation.id}
+        className="bd-peek-hold"
+        {...documentPeek.bind(peekDocument)}
+      >
+        <ModuleRowCard
+          title={quotation.client_name || 'No client'}
+          subtitle={quotation.quotation_number || 'Quotation'}
+          tertiary={formatDisplayDate(quotation.issue_date, {
+            fallback: 'No date',
+            dateOptions: { day: '2-digit', month: 'short', year: 'numeric' },
+          })}
+          amount={formatNaira(quotation.total)}
+          statusLabel={labels}
+          statusClassName={classes}
+          onClick={() => navigate(`/quotations/${quotation.id}`)}
+          onActionClick={() => setActiveQuotation(quotation)}
+        />
+      </div>
     )
   }
 
@@ -507,6 +536,18 @@ export default function QuotationList() {
         onLoadMore={() => {}}
       />
       <MobileFab onClick={() => navigate('/quotations/new')} ariaLabel="Create quotation" />
+      <DocumentPeekSheet
+        document={documentPeek.document}
+        items={documentPeek.items}
+        itemsState={documentPeek.itemsState}
+        onOpen={() => {
+          const route = documentPeek.document?.route
+          if (!route) return
+          documentPeek.dismiss()
+          navigate(route)
+        }}
+        onDismiss={documentPeek.dismiss}
+      />
       <ConfirmActionDialog
         open={archiveId !== null}
         onOpenChange={(open) => {

@@ -15,6 +15,23 @@ export async function loadRfqsFromSupabase(tenantClient: TenantClient) {
   return data as any[]
 }
 
+/** The item rows of one RFQ. RFQ items carry no prices. */
+export async function loadRfqItems(rfqId: string, tenantClient: TenantClient) {
+  if (!rfqId) return []
+
+  const { data, error } = await tenantClient
+    .from('rfq_items')
+    .select('id, rfq_id, sort_order, description, quantity, unit, specification, notes')
+    .eq('rfq_id', rfqId)
+    .order('sort_order')
+
+  if (error) {
+    throw error
+  }
+
+  return data ?? []
+}
+
 export async function archiveRfq(id: string, tenantClient: TenantClient) {
   const { error } = await tenantClient
     .from('rfqs')

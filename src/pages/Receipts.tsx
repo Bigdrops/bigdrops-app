@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useCallback, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { Copy, Eye, Receipt } from "lucide-react"
 import Layout from "../components/Layout"
@@ -10,13 +10,40 @@ import { formatNaira } from "@/lib/formatters/money"
 import { feedback } from "@/lib/feedback"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import type { ReceiptRow } from "@/domain/receipt/types"
+import { useEntity } from "@/lib/tenant/contexts"
+import { loadInvoiceItems } from "@/modules/invoices/services/invoiceService"
+import { useDocumentPeek } from "@/components/document-peek/use-document-peek"
+import { DocumentPeekSheet } from "@/components/document-peek/DocumentPeekSheet"
+import { toPeekLineItems, type PeekDocument } from "@/components/document-peek/types"
+import { getStatusTone } from "@/lib/statusTheme"
 
 function ReceiptsContent() {
   const { state, patchUpdate, reset, results, loading } = useDocumentQuery("receipts")
   const navigate = useNavigate()
   const [activeReceipt, setActiveReceipt] = useState<ReceiptRow | null>(null)
 
+  const { tenantClient } = useEntity()
+
   const receipts = results as ReceiptRow[]
+
+  // ─── Hold-to-preview (Design B peek sheet) ────────────────────────────────
+  // A receipt has no lines of its own, so the peek shows the paid invoice's.
+  const loadReceiptPeekItems = useCallback(
+    async (peeked: PeekDocument) => {
+      const { data } = await tenantClient
+        .from('receipts')
+        .select('invoice_id')
+        .eq('id', peeked.id)
+        .maybeSingle()
+
+      const invoiceId = (data?.invoice_id ?? null) as string | null
+      if (!invoiceId) return []
+
+      return toPeekLineItems(await loadInvoiceItems(invoiceId, tenantClient))
+    },
+    [tenantClient],
+  )
+  const documentPeek = useDocumentPeek(loadReceiptPeekItems)
 
   const hasActiveFilters = (
     state.statuses.length > 0 ||
@@ -32,19 +59,40 @@ function ReceiptsContent() {
       dateOptions: { day: "2-digit", month: "short", year: "numeric" },
     })
 
-  const renderRow = (receipt: ReceiptRow) => (
-    <ModuleRowCard
-      key={receipt.id}
-      title={receipt.client_name || "No client"}
-      subtitle={receipt.receipt_number}
-      tertiary={formatDate(receipt.payment_date)}
-      amount={formatNaira(receipt.payment_amount)}
-      statusLabel={receipt.status === "voided" ? "VOIDED" : "ACTIVE"}
-      statusClassName={receipt.status === "voided" ? "bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-400" : "bg-green-50 text-green-700 dark:bg-green-500/10 dark:text-green-400"}
-      onClick={() => navigate(`/receipts/${receipt.id}`)}
-      onActionClick={() => setActiveReceipt(receipt)}
-    />
-  )
+  const renderRow = (receipt: ReceiptRow) => {
+    const peekDocument: PeekDocument = {
+      id: receipt.id,
+      kind: 'Receipt',
+      number: receipt.receipt_number,
+      title: receipt.invoice_number ? `Against invoice ${receipt.invoice_number}` : null,
+      client: receipt.client_name || null,
+      status: receipt.status === 'voided' ? 'VOIDED' : 'ACTIVE',
+      tone: getStatusTone(receipt.status),
+      amount: Number(receipt.payment_amount || 0),
+      route: `/receipts/${receipt.id}`,
+    }
+
+    return (
+      <div
+        key={receipt.id}
+        data-peek-id={receipt.id}
+        data-document-id={receipt.id}
+        className="bd-peek-hold"
+        {...documentPeek.bind(peekDocument)}
+      >
+        <ModuleRowCard
+          title={receipt.client_name || "No client"}
+          subtitle={receipt.receipt_number}
+          tertiary={formatDate(receipt.payment_date)}
+          amount={formatNaira(receipt.payment_amount)}
+          statusLabel={receipt.status === "voided" ? "VOIDED" : "ACTIVE"}
+          statusClassName={receipt.status === "voided" ? "bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-400" : "bg-green-50 text-green-700 dark:bg-green-500/10 dark:text-green-400"}
+          onClick={() => navigate(`/receipts/${receipt.id}`)}
+          onActionClick={() => setActiveReceipt(receipt)}
+        />
+      </div>
+    )
+  }
 
   return (
     <>
@@ -71,6 +119,19 @@ function ReceiptsContent() {
             </div>
           </div>
         )}
+      />
+
+      <DocumentPeekSheet
+        document={documentPeek.document}
+        items={documentPeek.items}
+        itemsState={documentPeek.itemsState}
+        onOpen={() => {
+          const route = documentPeek.document?.route
+          if (!route) return
+          documentPeek.dismiss()
+          navigate(route)
+        }}
+        onDismiss={documentPeek.dismiss}
       />
 
       <Sheet open={Boolean(activeReceipt)} onOpenChange={(open) => { if (!open) setActiveReceipt(null) }}>

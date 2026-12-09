@@ -242,6 +242,26 @@ export async function getPurchaseOrder(
   }
 }
 
+/** The item rows of one purchase order, without the header. Used by the peek. */
+export async function loadPurchaseOrderItems(
+  tenantClient: any,
+  purchaseOrderId: string,
+): Promise<PurchaseOrderItem[]> {
+  if (!purchaseOrderId) return []
+
+  const { data, error } = await tenantClient
+    .from('purchase_order_items')
+    .select(PURCHASE_ORDER_ITEM_COLUMNS)
+    .eq('purchase_order_id', purchaseOrderId)
+    .order('sort_order', { ascending: true })
+
+  if (error) {
+    throw new Error(messageFrom(error, 'Could not load purchase order items.'))
+  }
+
+  return (data ?? []).map((row: Record<string, unknown>) => toPurchaseOrderItem(row))
+}
+
 /** Every PO number already allocated in this tenant. Ground truth for skip-scan. */
 export async function listOccupiedPurchaseOrderNumbers(
   tenantClient: any,

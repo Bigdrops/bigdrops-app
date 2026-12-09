@@ -1,9 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Archive, Eye, Loader2, MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { Rfq, RfqItem } from '@/domain/rfq/types'
 import { normalizeDbRfq, denormalizeToDbRfq, denormalizeToDbRfqItem, getNextRfqNumber } from '@/domain/rfq/normalize'
-import { loadRfqsFromSupabase, archiveRfq, deleteRfq } from '@/domain/rfq/rfqService'
+import { loadRfqsFromSupabase, loadRfqItems, archiveRfq, deleteRfq } from '@/domain/rfq/rfqService'
 import MobileFab from '@/components/layout/MobileFab'
 import ConfirmActionDialog from '@/components/ConfirmActionDialog'
 import InvoiceListActionSheet from '@/components/invoice/InvoiceListActionSheet'
@@ -17,6 +17,9 @@ import QueryFilterOverlay from '@/components/query/QueryFilterOverlay'
 import { useDocumentQuery } from '@/context/DocumentQueryContext'
 import { ContextualExportDropdown } from '@/components/export/ContextualExportDropdown'
 import { useEntity } from '@/lib/tenant/contexts'
+import { useDocumentPeek } from '@/components/document-peek/use-document-peek'
+import { DocumentPeekSheet } from '@/components/document-peek/DocumentPeekSheet'
+import { toPeekLineItems, type PeekDocument } from '@/components/document-peek/types'
 
 const formatCompactDate = (value?: string) => {
   if (!value) return null
@@ -82,6 +85,13 @@ export const RfqList: React.FC = () => {
   const { tenantClient } = useEntity();
   const { state, patchUpdate, reset, results, loading } = useDocumentQuery("rfqs");
   const rfqs = results as Rfq[];
+
+  // ─── Hold-to-preview (Design B peek sheet) ────────────────────────────────
+  const loadRfqPeekItems = useCallback(
+    async (peeked: PeekDocument) => toPeekLineItems(await loadRfqItems(peeked.id, tenantClient)),
+    [tenantClient],
+  );
+  const documentPeek = useDocumentPeek(loadRfqPeekItems);
   const [activeRfq, setActiveRfq] = useState<Rfq | null>(null);
   const [archiveId, setArchiveId] = useState<string | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -151,19 +161,39 @@ export const RfqList: React.FC = () => {
       renderRow={(rfq: Rfq) => {
         const statusMeta = getRfqStatusMeta(rfq.expiry_date)
         const expiryDate = formatCompactDate(rfq.expiry_date)
-        
+        const id = String(rfq.id ?? '')
+        const peekDocument: PeekDocument = {
+          id,
+          kind: 'RFQ',
+          number: rfq.rfq_number,
+          title: rfq.title || null,
+          client: rfq.vendor_name || null,
+          status: statusMeta.label,
+          tone: statusMeta.label === 'Expired' ? 'danger' : statusMeta.label === 'Due soon' ? 'warning' : 'info',
+          amount: 0,
+          showAmounts: false,
+          route: `/rfqs/${id}`,
+        }
+
         return (
-          <ModuleRowCard
-            key={rfq.id}
-            title={rfq.title || 'Untitled RFQ'}
-            subtitle={rfq.rfq_number}
-            tertiary={rfq.vendor_name || 'Guest vendor'}
-            statusLabel={statusMeta.label}
-            statusClassName={statusMeta.className}
-            amount={expiryDate ? `Due ${expiryDate}` : undefined}
-            onClick={() => navigate(`/rfqs/${rfq.id}`)}
-            onActionClick={() => setActiveRfq(rfq)}
-          />
+          <div
+            key={id}
+            data-peek-id={id}
+            data-document-id={id}
+            className="bd-peek-hold"
+            {...documentPeek.bind(peekDocument)}
+          >
+            <ModuleRowCard
+              title={rfq.title || 'Untitled RFQ'}
+              subtitle={rfq.rfq_number}
+              tertiary={rfq.vendor_name || 'Guest vendor'}
+              statusLabel={statusMeta.label}
+              statusClassName={statusMeta.className}
+              amount={expiryDate ? `Due ${expiryDate}` : undefined}
+              onClick={() => navigate(`/rfqs/${id}`)}
+              onActionClick={() => setActiveRfq(rfq)}
+            />
+          </div>
         )
       }}
     >
@@ -175,6 +205,19 @@ export const RfqList: React.FC = () => {
 
     </ModuleShell>
     <MobileFab onClick={() => navigate('/rfqs/new')} ariaLabel="Create RFQ" />
+
+    <DocumentPeekSheet
+      document={documentPeek.document}
+      items={documentPeek.items}
+      itemsState={documentPeek.itemsState}
+      onOpen={() => {
+        const route = documentPeek.document?.route
+        if (!route) return
+        documentPeek.dismiss()
+        navigate(route)
+      }}
+      onDismiss={documentPeek.dismiss}
+    />
 
     <InvoiceListActionSheet
       open={Boolean(activeRfq)}

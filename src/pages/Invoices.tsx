@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react"
+import { useCallback, useMemo, useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { Archive, Copy, DollarSign, FileOutput, FolderOpen, FolderPlus, GitBranchPlus, Pencil, Trash2, Truck, Wrench, Workflow } from "lucide-react"
 import { useEntity } from "@/lib/tenant/contexts"
@@ -9,6 +9,10 @@ import Layout from "../components/Layout"
 import MobileFab from "../components/layout/MobileFab"
 import ModuleShell from "@/components/layout/ModuleShell"
 import ModuleRowCard from "@/components/layout/ModuleRowCard"
+import { useDocumentPeek } from "@/components/document-peek/use-document-peek"
+import { DocumentPeekSheet } from "@/components/document-peek/DocumentPeekSheet"
+import { toPeekLineItems, type PeekDocument } from "@/components/document-peek/types"
+import { getStatusTone } from "@/lib/statusTheme"
 import ConfirmActionDialog from "../components/ConfirmActionDialog"
 import LinkedDocumentsSheet from "@/components/document/LinkedDocumentsSheet"
 import AttachExistingDocumentSheet from "@/components/document/AttachExistingDocumentSheet"
@@ -73,6 +77,13 @@ function InvoicesContent() {
   const [showLinkedDocuments, setShowLinkedDocuments] = useState(false)
   const [showFilterOverlay, setShowFilterOverlay] = useState(false)
   const navigate = useNavigate()
+
+  // ─── Hold-to-preview (Design B peek sheet) ────────────────────────────────
+  const loadInvoicePeekItems = useCallback(
+    async (peeked: PeekDocument) => toPeekLineItems(await loadInvoiceItems(peeked.id, tenantClient)),
+    [tenantClient],
+  )
+  const documentPeek = useDocumentPeek(loadInvoicePeekItems)
 
   // ─── Typed results ───
   const invoices = results as InvoiceRow[]
@@ -265,19 +276,37 @@ function InvoicesContent() {
 
   const renderInvoiceRow = (invoice: InvoiceRow) => {
     const resolved = resolveInvoiceStatus(invoice as any)
+    const peekDocument: PeekDocument = {
+      id: invoice.id,
+      kind: 'Invoice',
+      number: invoice.invoice_number || 'Invoice',
+      title: (invoice as { invoice_title?: string | null }).invoice_title || null,
+      client: invoice.client_name || null,
+      status: resolved.display_labels.join(' · '),
+      tone: getStatusTone(resolved.primary),
+      amount: Number(invoice.total || 0),
+      route: `/invoices/${invoice.id}`,
+    }
 
     return (
-      <ModuleRowCard
+      <div
         key={invoice.id}
-        title={invoice.client_name || "No client"}
-        subtitle={invoice.invoice_number || "Invoice"}
-        tertiary={formatInvoiceDate(invoice.issue_date) || "No date"}
-        amount={formatNaira(invoice.total)}
-        statusLabel={resolved.display_labels}
-        statusClassName={resolved.display_classes}
-        onClick={() => navigate(`/invoices/${invoice.id}`)}
-        onActionClick={() => setActiveInvoice(invoice)}
-      />
+        data-peek-id={invoice.id}
+        data-document-id={invoice.id}
+        className="bd-peek-hold"
+        {...documentPeek.bind(peekDocument)}
+      >
+        <ModuleRowCard
+          title={invoice.client_name || "No client"}
+          subtitle={invoice.invoice_number || "Invoice"}
+          tertiary={formatInvoiceDate(invoice.issue_date) || "No date"}
+          amount={formatNaira(invoice.total)}
+          statusLabel={resolved.display_labels}
+          statusClassName={resolved.display_classes}
+          onClick={() => navigate(`/invoices/${invoice.id}`)}
+          onActionClick={() => setActiveInvoice(invoice)}
+        />
+      </div>
     )
   }
 
@@ -338,6 +367,18 @@ function InvoicesContent() {
       />
 
       <MobileFab onClick={() => navigate("/invoices/new")} ariaLabel="Create invoice" />
+      <DocumentPeekSheet
+        document={documentPeek.document}
+        items={documentPeek.items}
+        itemsState={documentPeek.itemsState}
+        onOpen={() => {
+          const route = documentPeek.document?.route
+          if (!route) return
+          documentPeek.dismiss()
+          navigate(route)
+        }}
+        onDismiss={documentPeek.dismiss}
+      />
 
       <InvoiceListActionSheet
         open={Boolean(activeInvoice) && !showArchiveWarn && !showDeleteWarn}
