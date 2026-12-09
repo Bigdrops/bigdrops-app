@@ -144,6 +144,13 @@ export default {
         "bd-feedback-error-border": "hsl(var(--bd-feedback-error-border))",
       },
 
+      // Kinetics glide easing. A named utility instead of an arbitrary
+      // `ease-[cubic-bezier(...)]` value, which Tailwind rejects as ambiguous
+      // and silently drops from the output.
+      transitionTimingFunction: {
+        glide: "cubic-bezier(0.16, 1, 0.3, 1)",
+      },
+
       keyframes: {
         "accordion-down": {
           from: { height: "0" },
