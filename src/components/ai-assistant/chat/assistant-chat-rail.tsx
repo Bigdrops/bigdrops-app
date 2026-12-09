@@ -9,10 +9,13 @@ import {
   RotateCcw,
   Check,
   X,
+  ChevronDown,
 } from 'lucide-react'
 import type { BoluConversationSummary } from '@/lib/ai-assistant/hooks/useBoluConversations'
 import { BxLogo } from '@/components/layout/bx-logo'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 
 function formatHoursRemaining(scheduledDeletionAt: string | null): string {
   if (!scheduledDeletionAt) return '48h grace'
@@ -22,6 +25,15 @@ function formatHoursRemaining(scheduledDeletionAt: string | null): string {
   if (hours < 24) return `${hours}h left`
   const days = Math.round(hours / 24)
   return `${days}d left`
+}
+
+/** Shortest remaining grace window across the expiring set, for the summary row. */
+function formatSoonestExpiry(threads: BoluConversationSummary[]): string {
+  const times = threads
+    .map((t) => (t.scheduledDeletionAt ? new Date(t.scheduledDeletionAt).getTime() : null))
+    .filter((t): t is number => t !== null)
+  if (times.length === 0) return '48h grace'
+  return formatHoursRemaining(new Date(Math.min(...times)).toISOString())
 }
 
 export function AssistantRail({
@@ -166,96 +178,107 @@ export function AssistantRail({
 
       {/* Conversation Thread List */}
       <div className="ac-rail-list flex-1 overflow-y-auto px-2 py-1 space-y-3">
-        {/* Expiring Conversations Grace Period Section */}
+        {/* Expiring Conversations — collapsed to one summary row by default */}
         {expiringConversations.length > 0 && (!collapsed || isMobileDrawer) ? (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-2 space-y-1.5">
-            <div className="flex items-center justify-between px-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 flex items-center gap-1">
-                <Clock className="size-3" />
-                <span>Expiring Soon (48h)</span>
-              </span>
-              <span className="text-[10px] text-amber-600 font-semibold px-1.5 py-0.2 rounded-full bg-amber-500/10">
-                {expiringConversations.length}
-              </span>
-            </div>
+          <Collapsible defaultOpen={false} className="ac-expiring rounded-xl border border-[var(--ac-line)] bg-[var(--ac-surface)]">
+            <CollapsibleTrigger asChild>
+              <button
+                type="button"
+                className="group/trigger flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--ac-muted-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ac-accent-line)]"
+                aria-label={`Toggle ${expiringConversations.length} conversations expiring soon`}
+              >
+                <Clock className="size-3.5 shrink-0 text-[var(--ac-attn)]" aria-hidden="true" />
+                <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-[var(--ac-ink)]">
+                  Expiring soon
+                </span>
+                <Badge variant="secondary" className="shrink-0 tabular-nums">
+                  {expiringConversations.length}
+                </Badge>
+                <span className="shrink-0 text-[10px] font-medium tabular-nums text-[var(--ac-muted)]">
+                  {formatSoonestExpiry(expiringConversations)}
+                </span>
+                <ChevronDown
+                  className="size-3.5 shrink-0 text-[var(--ac-muted)] transition-transform duration-200 group-data-[state=open]/trigger:rotate-180 motion-reduce:transition-none"
+                  aria-hidden="true"
+                />
+              </button>
+            </CollapsibleTrigger>
 
-            <div className="space-y-1">
-              {expiringConversations.map((thread) => {
-                const isConfirming = confirmDeleteId === thread.id
-                return (
-                  <div
-                    key={thread.id}
-                    className="p-1.5 rounded-lg bg-[var(--ac-surface)] border border-amber-500/20 text-xs flex flex-col gap-1 shadow-xs"
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <button
-                        type="button"
-                        className="flex-1 text-left truncate font-medium text-[var(--ac-ink)] hover:text-amber-700 transition"
-                        title={thread.title}
-                        onClick={() => onSelect(thread.id)}
-                      >
-                        <span className="truncate block">{thread.title || 'Conversation'}</span>
-                      </button>
-                      <span className="text-[10px] text-amber-600 font-semibold px-1 rounded shrink-0 bg-amber-500/10">
-                        {formatHoursRemaining(thread.scheduledDeletionAt)}
-                      </span>
-                    </div>
-
-                    {isConfirming ? (
-                      <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--ac-line)]">
-                        <span className="text-[10px] text-rose-600 font-medium">Permanently delete?</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold hover:bg-rose-700 transition"
-                            onClick={() => {
-                              setConfirmDeleteId(null)
-                              onDelete?.(thread.id)
-                            }}
-                          >
-                            Delete
-                          </button>
-                          <button
-                            type="button"
-                            className="px-1.5 py-0.5 rounded border border-[var(--ac-line)] text-[10px] hover:bg-[var(--ac-muted-surface)] transition"
-                            onClick={() => setConfirmDeleteId(null)}
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--ac-line)] text-[11px]">
+            <CollapsibleContent>
+              <div className="space-y-0.5 border-t border-[var(--ac-line)] p-1">
+                {expiringConversations.map((thread) => {
+                  const isConfirming = confirmDeleteId === thread.id
+                  return (
+                    <div
+                      key={thread.id}
+                      className="group/row rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--ac-muted-surface)]"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="min-w-0 flex-1 truncate text-left text-[11px] text-[var(--ac-ink)] hover:underline"
+                          title={thread.title}
+                          onClick={() => onSelect(thread.id)}
+                        >
+                          <span className="block truncate">{thread.title || 'Conversation'}</span>
+                        </button>
+                        <span className="shrink-0 text-[10px] font-medium tabular-nums text-[var(--ac-muted)]">
+                          {formatHoursRemaining(thread.scheduledDeletionAt)}
+                        </span>
                         {onRestore ? (
                           <button
                             type="button"
-                            className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 hover:underline font-semibold"
+                            className="shrink-0 rounded p-0.5 text-[var(--ac-muted)] transition-colors hover:text-[var(--ac-sage)]"
                             onClick={() => onRestore(thread.id)}
                             title="Restore conversation to active"
+                            aria-label={`Restore conversation ${thread.title}`}
                           >
-                            <RotateCcw className="size-3" />
-                            <span>Restore</span>
+                            <RotateCcw className="size-3" aria-hidden="true" />
                           </button>
                         ) : null}
-
                         {onDelete ? (
                           <button
                             type="button"
-                            className="text-[var(--ac-muted)] hover:text-rose-600 transition p-0.5"
+                            className="shrink-0 rounded p-0.5 text-[var(--ac-muted)] transition-colors hover:text-destructive"
                             title="Permanently delete now"
-                            aria-label="Permanently delete conversation"
+                            aria-label={`Permanently delete conversation ${thread.title}`}
                             onClick={() => setConfirmDeleteId(thread.id)}
                           >
-                            <Trash2 className="size-3" />
+                            <Trash2 className="size-3" aria-hidden="true" />
                           </button>
                         ) : null}
                       </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+
+                      {isConfirming ? (
+                        <div className="mt-1 flex items-center justify-between gap-1 border-t border-[var(--ac-line)] pt-1">
+                          <span className="text-[10px] font-medium text-destructive">Permanently delete?</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              className="rounded bg-destructive px-2 py-0.5 text-[10px] font-semibold text-destructive-foreground transition-colors hover:bg-destructive/90"
+                              onClick={() => {
+                                setConfirmDeleteId(null)
+                                onDelete?.(thread.id)
+                              }}
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded border border-[var(--ac-line)] px-1.5 py-0.5 text-[10px] transition-colors hover:bg-[var(--ac-surface)]"
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         ) : null}
 
         {/* Active Conversations Section */}
