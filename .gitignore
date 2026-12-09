@@ -42,3 +42,5 @@ bigdrops-*.jks
 
 # Visual regression run artifacts (baselines are tracked)
 src/tests/visual/output/
+.vercel
+.env*
