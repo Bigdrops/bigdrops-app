@@ -10,6 +10,13 @@ import { useSettings } from '@/hooks/useSettings'
 import { useWorkspace, useEntity } from '@/lib/tenant/contexts'
 import { useLayoutMode } from '@/hooks/useLayoutMode'
 import { useDashboardData, type RecentDoc } from '@/hooks/useDashboardData'
+import { useDocumentPeek } from '@/components/document-peek/use-document-peek'
+import { DocumentPeekSheet } from '@/components/document-peek/DocumentPeekSheet'
+import type { PeekDocument } from '@/components/document-peek/types'
+import { toPeekLineItems } from '@/components/document-peek/types'
+import { loadInvoiceItems } from '@/modules/invoices/services/invoiceService'
+import { loadQuotationItems } from '@/modules/quotations/services/quotationService'
+import { loadRfqItems } from '@/domain/rfq/rfqService'
 import { buildKpiCards, loadStoredKpiCards } from '@/config/kpiCards'
 import { getCreateActions } from '@/config/quickTiles'
 import type { UserThemePreference } from '@/hooks/useUserThemePreferences'
@@ -27,6 +34,61 @@ export default function DashboardRedesign({ session, preference, saveThemePref }
   const { entity } = useEntity()
   const { widthClass } = useLayoutMode()
   const { loading, recentDocs, kpiStats } = useDashboardData()
+
+  const { tenantClient } = useEntity()
+
+  // ─── Hold-to-preview (Design B peek sheet) for the dashboard's recent docs ──
+  const loadDashboardPeekItems = React.useCallback(
+    async (peeked: PeekDocument) => {
+      switch (peeked.kind) {
+        case 'Invoice':
+          return toPeekLineItems(await loadInvoiceItems(peeked.id, tenantClient))
+        case 'Quotation':
+          return toPeekLineItems(await loadQuotationItems(peeked.id, tenantClient))
+        case 'RFQ':
+          return toPeekLineItems(await loadRfqItems(peeked.id, tenantClient))
+        case 'Waybill': {
+          const { data } = await tenantClient
+            .from('waybills')
+            .select('items')
+            .eq('id', peeked.id)
+            .maybeSingle()
+          return toPeekLineItems((data?.items ?? []) as any[])
+        }
+        case 'Cost & Pricing Sheet': {
+          const { data } = await tenantClient
+            .from('cps_rows')
+            .select('*')
+            .eq('cps_sheet_id', peeked.id)
+            .order('sort_order')
+          return toPeekLineItems((data ?? []).filter((row: any) => row.row_type !== 'section'))
+        }
+        default:
+          return []
+      }
+    },
+    [tenantClient],
+  )
+  const documentPeek = useDocumentPeek(loadDashboardPeekItems)
+
+  const peekBind = React.useCallback(
+    (doc: RecentDoc) => {
+      const peekDoc: PeekDocument = {
+        id: doc.id,
+        kind: doc.type,
+        number: doc.number,
+        title: null,
+        client: doc.client || null,
+        status: doc.status,
+        tone: 'neutral',
+        amount: doc.amount ?? 0,
+        showAmounts: doc.type === 'Invoice' || doc.type === 'Quotation',
+        route: doc.path,
+      }
+      return documentPeek.bind(peekDoc)
+    },
+    [documentPeek],
+  )
   const [createOpen, setCreateOpen] = React.useState(false)
 
   const kpiCards = React.useMemo(() => buildKpiCards(kpiStats, loadStoredKpiCards()), [kpiStats])
@@ -86,9 +148,23 @@ export default function DashboardRedesign({ session, preference, saveThemePref }
         kpiCards={kpiCards}
         recentDocs={recentDocs}
         onRecentDocSelect={handleRecentDocSelect}
+        peekBind={peekBind}
         onViewAllActivity={() => {}}
         preference={preference}
         saveThemePref={saveThemePref}
+      />
+
+      <DocumentPeekSheet
+        document={documentPeek.document}
+        items={documentPeek.items}
+        itemsState={documentPeek.itemsState}
+        onOpen={() => {
+          const route = documentPeek.document?.route
+          if (!route) return
+          documentPeek.dismiss()
+          navigate(route)
+        }}
+        onDismiss={documentPeek.dismiss}
       />
 
       <UpdateModalHost ready={!loading} />

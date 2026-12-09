@@ -42,6 +42,7 @@ type DashboardOverviewProps = {
   kpiCards: KpiCardViewModel[]
   recentDocs: RecentDoc[]
   onRecentDocSelect: (doc: RecentDoc) => void
+  peekBind?: (doc: RecentDoc) => any
   onViewAllActivity: () => void
   preference: UserThemePreference
   saveThemePref: (updates: Partial<UserThemePreference>) => Promise<void>
@@ -170,6 +171,7 @@ export function DashboardOverview({
   kpiCards,
   recentDocs,
   onRecentDocSelect,
+  peekBind,
   onViewAllActivity,
   preference,
   saveThemePref,
@@ -325,8 +327,10 @@ export function DashboardOverview({
                       <button
                         key={`${doc.type}-${doc.id}`}
                         type="button"
+                        data-document-id={doc.id}
                         onClick={() => onRecentDocSelect(doc)}
-                        className="flex w-full items-center gap-[9px] border-t border-[hsl(var(--bd-border))/60] px-[11px] py-[9px] text-left first:border-t-0 transition-all active:scale-[0.99] md:px-4 md:py-3"
+                        className="bd-peek-hold flex w-full items-center gap-[9px] border-t border-[hsl(var(--bd-border))/60] px-[11px] py-[9px] text-left first:border-t-0 transition-all active:scale-[0.99] md:px-4 md:py-3"
+                        {...(peekBind ? peekBind(doc) : {})}
                       >
                         <div
                           className={cn(
