@@ -39,6 +39,7 @@ import {
 import type { BoluOperationExecutionResult } from '../bolu-document-service'
 import { gateTwoExecutionMessage } from '../bolu-gate2-result'
 import { markBoluTurnsSuperseded, resolveBoluFacts, runBoluGeneration } from '../bolu-generation'
+import { isBoluProposalConsent } from '../bolu-commercial-state'
 import { editBoluUserMessage, regenerateBoluResponse, type BoluThreadActionContext } from '../bolu-thread-actions'
 import {
   createBoluClient,
@@ -366,8 +367,10 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
       sendInFlightRef.current = true
       stopRequestedRef.current = false
 
-      // No message submission may authorize a write. A typed "yes", "confirm"
-      // or "save" is ordinary conversation; Gate 2 is the explicit button only.
+    // No message submission may authorize a write. A typed "yes", "confirm"
+    // or "save" is ordinary conversation; Gate 2 is the explicit button only.
+    // (A short consent reply to a Gate 1 proposal is handled below as Gate 1
+    // approval through the existing approval path, never as a save.)
 
       // The turn is shown before any network work. It is an overlay, so a
       // realtime reload of the thread cannot drop it.
@@ -457,6 +460,19 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         setPendingUserMessage(null)
         optionsOverride?.onAccepted?.()
 
+        // A short affirmative reply ("yes", "go ahead", "I've given my consent")
+        // to a proposal waiting at Gate 1 acts on that pending proposal through
+        // the existing Gate 1 approval, the same path as the Approve button. It
+        // never asks the model to confirm again, and Gate 2 stays explicit.
+        if (
+          activeProposal &&
+          activeProposal.status === 'pending_approval' &&
+          isBoluProposalConsent(clean)
+        ) {
+          const approved = await approveGate1Ref.current(activeProposal.opId)
+          return { ok: approved, userMessagePersisted: true }
+        }
+
         // First message in thread: update title if currently generic
         if (messages.length === 0) {
           const derived = deriveConversationTitle(clean)
@@ -527,6 +543,11 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
   useEffect(() => {
     submitMessageCoreRef.current = submitMessageCore
   }, [submitMessageCore])
+
+  // Cleared during the first render and set once `approveGate1` exists, so a
+  // consent reply submitted earlier in the thread can reach the Gate 1 path
+  // without a circular callback dependency.
+  const approveGate1Ref = useRef<(opId?: string) => Promise<boolean>>(async () => false)
 
   // Flushes queued sends when the connection returns, one at a time. An item
   // leaves the queue only after its text is accepted, so a failed send keeps
@@ -747,6 +768,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
     },
     [activeProposal, activeProposalMessageId, messages, readProposalRow, resolvedTenantId, resolvedEntityId],
   )
+  approveGate1Ref.current = approveGate1
 
   const rejectGate1 = useCallback(
     async (opId?: string): Promise<boolean> => {

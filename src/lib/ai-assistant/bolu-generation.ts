@@ -23,6 +23,7 @@ import type { CandidateAlternative } from './routing/bolu-alternative-discovery'
 import { buildProviderMessages, classifyBoluFactFailure, formatBoluFactFailure } from './bolu-formatting'
 import type { BoluProposal } from './bolu-operations'
 import { buildBoluContextFacts } from './bolu-prompt'
+import { boluApprovalQuestionIn } from './bolu-commercial-state'
 import {
   readBoluContextFacts,
   resolveOperationFacts,
@@ -317,6 +318,12 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
       state.setIsStreaming(false)
     }
 
+    const priorUserTexts: string[] = []
+    for (const priorTurn of options.history) {
+      if (priorTurn.role === 'user' && typeof priorTurn.content === 'string' && priorTurn.content.trim()) {
+        priorUserTexts.push(priorTurn.content)
+      }
+    }
     const interpretation = await interpretBoluProposal({
       rawText: finalText,
       tenantClient: options.tenantClient,
@@ -324,9 +331,25 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
       previousProposal: options.previousProposal,
       previousProposalMessageId: options.previousProposalMessageId,
       userText: options.userText,
+      priorUserTexts,
       enforceCommercialState: true,
     })
     finalText = interpretation.finalText
+    // A reply without an operation envelope that only asks for permission to
+    // create the document ("Please confirm that you want to create this
+    // quotation") is never shown: the request to create is itself the
+    // instruction, and approval belongs to the Gate 1 proposal card.
+    if (!interpretation.hasOperation) {
+      const approvalQuestion = boluApprovalQuestionIn(finalText)
+      if (approvalQuestion) {
+        const remainder = finalText
+          .split(/(?<=[?.!])\s+|\n+/)
+          .map((sentence) => sentence.trim())
+          .filter((sentence) => sentence && sentence !== approvalQuestion)
+          .join(' ')
+        finalText = remainder || 'I have prepared nothing yet. Tell me the customer and the items, and I will prepare the draft for your approval.'
+      }
+    }
     const parsedProposal = interpretation.proposal
     const mergedFromMessageId = interpretation.mergedFromMessageId
 
@@ -339,6 +362,9 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
     } : {}
     const finalMetadata = {
       ...(mergedFromMessageId ? { mergedFromMessageId } : {}),
+      ...(interpretation.followUpChips && interpretation.followUpChips.length > 0
+        ? { followUpChips: interpretation.followUpChips }
+        : {}),
       ...timingMetadata,
     }
 

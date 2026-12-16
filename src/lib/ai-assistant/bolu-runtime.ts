@@ -18,6 +18,7 @@ import {
 import {
   interpretBoluProposal,
 } from './bolu-proposal-engine'
+import { boluApprovalQuestionIn, isBoluProposalConsent } from './bolu-commercial-state'
 // Architecture note: buildBoluAdvanceConfigProposal and proposal interpretation
 // are unified in bolu-proposal-engine for both bolu-runtime and bolu-generation.
 import {
@@ -75,6 +76,15 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
     state = boluConversationReducer(state, action)
     notify()
   }
+  const approvePendingProposal = (opId?: string) => {
+    if (!state?.activeProposal) return
+    if (opId && state.activeProposal.opId !== opId) return
+    if (isProposalStale(state.activeProposal)) {
+      dispatch({ type: 'ERROR', requestId: state.activeRequestId ?? 0, message: 'This proposal has expired. Please propose again.' })
+      return
+    }
+    dispatch({ type: 'GATE1_APPROVE', opId })
+  }
 
   return {
     getState: () => state,
@@ -95,7 +105,23 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
     },
     async submit(text: string) {
       const clean = text.trim()
-      if (!state || !clean || state.status !== 'idle') return
+      if (!state || !clean) return
+      // A short affirmative reply ("yes", "go ahead", "I've given my consent")
+      // to a proposal that is waiting at Gate 1 acts on that pending proposal
+      // through the existing Gate 1 reducer action. It never starts another
+      // confirmation round, and it never saves: Gate 2 stays explicit.
+      // This is checked before the idle guard: a pending proposal holds the
+      // runtime in awaiting_approval, which is exactly when the reply arrives.
+      const pending = state.activeProposal
+      if (
+        pending &&
+        pending.status === 'pending_approval' &&
+        isBoluProposalConsent(clean)
+      ) {
+        approvePendingProposal(pending.opId)
+        return
+      }
+      if (state.status !== 'idle') return
       const requestId = nextRequestId()
       dispatch({ type: 'SUBMIT', text: clean, requestId })
 
@@ -206,12 +232,22 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
         })
 
         // Inspect response for structured operation
+        // Earlier user messages of this task still count as the user's own
+        // wording, so an amount given a few messages ago is not flagged. The
+        // current message is already dispatched and is the turn being
+        // interpreted now; it is not repeated in the prior list.
+        const priorUserTexts = state.messages
+          .filter((message) => message.role === 'user')
+          .map((message) => message.content)
+          .filter((content) => content.trim().length > 0)
+          .slice(0, -1)
         const interpretation = await interpretBoluProposal({
           rawText: response.text,
           tenantClient: dependencies.tenantClient,
           canRead: dependencies.canRead,
           previousProposal: state.activeProposal,
           userText: clean,
+          priorUserTexts,
         })
 
         if (interpretation.hasOperation) {
@@ -224,8 +260,19 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
           return
         }
 
-        // Standard text response
-        dispatch({ type: 'RESULT', requestId, content: response.text, records: verifiedFacts ?? undefined })
+        // Standard text response. A reply that only asks for permission to
+        // create the document is never shown: creating when asked is the
+        // instruction, and approval belongs to the Gate 1 card.
+        const approvalQuestion = boluApprovalQuestionIn(response.text)
+        const plainText = approvalQuestion
+          ? response.text
+              .split(/(?<=[?.!])\s+|\n+/)
+              .map((sentence) => sentence.trim())
+              .filter((sentence) => sentence && sentence !== approvalQuestion)
+              .join(' ') ||
+            'I have prepared nothing yet. Tell me the customer and the items, and I will prepare the draft for your approval.'
+          : response.text
+        dispatch({ type: 'RESULT', requestId, content: plainText, records: verifiedFacts ?? undefined })
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') {
           dispatch({ type: 'RESULT', requestId, content: 'I stopped that request.' })
@@ -283,13 +330,7 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
       await this.submit(reference.kind === 'invoice' ? 'Explain this invoice' : 'Show this quotation status')
     },
     approveProposal(opId?: string) {
-      if (!state?.activeProposal) return
-      if (opId && state.activeProposal.opId !== opId) return
-      if (isProposalStale(state.activeProposal)) {
-        dispatch({ type: 'ERROR', requestId: state.activeRequestId ?? 0, message: 'This proposal has expired. Please propose again.' })
-        return
-      }
-      dispatch({ type: 'GATE1_APPROVE', opId })
+      approvePendingProposal(opId)
     },
     rejectProposal(opId?: string) {
       if (!state?.activeProposal) return

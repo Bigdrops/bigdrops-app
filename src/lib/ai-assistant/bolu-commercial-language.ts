@@ -32,6 +32,11 @@ export interface CommercialListEntry {
   quantity: number
   /** Amount supplied on the same line (`15k`, `₦32,000`), or null. */
   amount: number | null
+  /**
+   * Unit price supplied on the same line (`description - 3 - 45,000 - 135,000`),
+   * or null when the line carries only an amount.
+   */
+  unitPrice?: number | null
   /** True when the line only carried an amount, so pairing is positional. */
   amountOnly: boolean
 }
@@ -158,8 +163,257 @@ export function isCableShorthand(raw: string): boolean {
   return CABLE_SHORTHAND.test(String(raw ?? '').trim())
 }
 
+/**
+ * One priced cell of a columnar list line: `3`, `3 rolls`, `₦45,000`,
+ * `45,000.00`, `45k`. A bare integer is a number, not an amount, on its own;
+ * the column position decides its role.
+ */
+const COLUMN_CELL = /^(?:([₦#])\s*)?(\d[\d,]*(?:\.\d+)?)\s*(k|m)?\s*(.*)$/i
+const COLUMN_SEPARATOR = /\s+(?:[-–=]|\||\t)\s+|\s*[|;]\s*|\t/
+
+function parseColumnCell(cell: string): { value: number; money: boolean; rest: string } | null {
+  const match = cell.trim().match(COLUMN_CELL)
+  if (!match) return null
+  const [raw, currency, numberText, suffixRaw, restRaw] = match
+  const suffix = (suffixRaw ?? '').toLowerCase()
+  const rest = (restRaw ?? '').trim()
+  // Only a unit word may follow the number (`3 rolls`, `3 pcs`). Anything
+  // else (`60kV`, `4mm`, `2 x`) means the cell is not a single number.
+  if (rest && !(currency === undefined && suffix === '' && /^[A-Za-z().]+$/.test(rest))) return null
+  const base = Number(numberText.replace(/,/g, ''))
+  if (!Number.isFinite(base)) return null
+  const value = suffix === 'k' ? base * 1_000 : suffix === 'm' ? base * 1_000_000 : base
+  const money = Boolean(currency) || suffix !== '' || /,/.test(numberText) || /\./.test(numberText)
+  return { value, money, rest }
+}
+
+/**
+ * Parses one line laid out as columns: description, quantity, unit price,
+ * amount, in that order and separated by tabs, pipes, semicolons or spaced
+ * hyphens/dashes. Returns null unless the line has that exact shape: a
+ * description, a quantity, a unit price and a trailing amount that agrees
+ * with quantity x unit price (or is the only trailing amount when no unit
+ * price is given). Nothing is guessed: an inconsistent line is not accepted.
+ */
+export function parseColumnarCommercialLine(
+  rawLine: string,
+): { description: string; quantity: number; unitPrice: number; amount: number } | null {
+  let line = rawLine.replace(/\r/g, '').trim()
+  if (!line) return null
+  line = stripCitationSpanArtifacts(line).trim()
+  line = line.replace(WHATSAPP_STAMP, '').trim()
+  line = line.replace(LIST_MARKER, '').trim()
+  if (!line) return null
+  // A spaced dash, pipe, semicolon or tab separates columns. A dash written
+  // directly against the next number of the same list (`1. 1.5mm - 3 - 45,000`)
+  // is also a separator. A hyphen inside a description (`1.5mm-green`) is not.
+  const columnBreak = /\s+(?:[-–=]|\||;)\s+|\s*[|;]\s*|\t/
+  let cells = line.split(columnBreak).map((cell) => cell.trim()).filter(Boolean)
+  // `description - 3 - 45,000 - 135,000` leaves nothing behind, but a trailing
+  // bare dash (e.g. after a range) is never a column.
+  cells = cells.filter((cell) => !/^[-–=]$/.test(cell))
+  if (cells.length < 3 || cells.length > 4) return null
+  const description = cells[0]
+  if (!description || /^(?:invoice|quotation|quote|prepare|create|make|draft|write)\b/i.test(description)) return null
+  if (!/[a-z]/i.test(description)) return null
+
+  const numeric = cells.slice(1).map(parseColumnCell)
+  if (numeric.some((cell) => cell === null)) return null
+  const parsed = numeric as Array<{ value: number; money: boolean; rest: string }>
+
+  // Column 1 is the quantity: a small positive whole number, optionally
+  // followed by its unit word (`3 rolls`, `2 pcs`).
+  const quantityCell = parsed[0]
+  if (quantityCell.money || !Number.isInteger(quantityCell.value) || quantityCell.value <= 0 || quantityCell.value > 1_000_000) {
+    return null
+  }
+  const quantity = quantityCell.value
+
+  if (parsed.length === 2) {
+    // description - quantity - amount
+    const amountCell = parsed[1]
+    if (amountCell.rest || amountCell.value <= 0) return null
+    if (!amountCell.money && !Number.isInteger(amountCell.value)) return null
+    return { description, quantity, unitPrice: amountCell.value, amount: amountCell.value * quantity }
+  }
+
+  // description - quantity - unit price - amount
+  const unitCell = parsed[1]
+  const amountCell = parsed[2]
+  if (unitCell.rest || unitCell.value <= 0 || amountCell.rest || amountCell.value <= 0) return null
+  if (!unitCell.money && !Number.isInteger(unitCell.value)) return null
+  const expected = quantity * unitCell.value
+  if (Math.abs(expected - amountCell.value) >= 0.005) return null
+  return { description, quantity, unitPrice: unitCell.value, amount: amountCell.value }
+}
+
+/**
+ * True when the text carries at least one columnar line. See
+ * `parseColumnarCommercialLine` for the accepted shape.
+ */
+export function hasColumnarCommercialLines(text: string): boolean {
+  return String(text ?? '')
+    .split('\n')
+    .some((line) => parseColumnarCommercialLine(line) !== null)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pasted markdown quotation tables
+// ─────────────────────────────────────────────────────────────────────────────
+
+export interface CommercialTableRow {
+  description: string
+  quantity: number
+  unitPrice: number
+  amount: number
+}
+
+export interface CommercialTableParse {
+  rows: CommercialTableRow[]
+  /** Accepted row by its line index, so other parsers skip those lines. */
+  rowsByLine: Map<number, CommercialTableRow>
+  /** Every line belonging to a detected table (header, separator, rows). */
+  lineIndexes: Set<number>
+  /**
+   * Rows whose figures did not add up (quantity x unit price != total), kept
+   * so the caller can name the row instead of guessing a price for it.
+   */
+  rejected: Array<{ description: string; quantity: number | null; unitPrice: number | null; amount: number | null }>
+}
+
+const TABLE_QUANTITY_HEADER = /^(?:qty|quantity|qnt|q'?ty|count)$/i
+const TABLE_UNIT_PRICE_HEADER = /\b(?:unit\s*price|unit\s*cost|rate|price\s*per\s*unit)\b/i
+const TABLE_AMOUNT_HEADER = /\b(?:total|amount|line\s*total|extended|sub-?total)\b/i
+const TABLE_DESCRIPTION_HEADER = /\b(?:description|item|material|particulars|product|service)\b/i
+
+function splitTableRow(line: string): string[] | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('|')) return null
+  const inner = trimmed.replace(/^\|/, '').replace(/\|$/, '')
+  return inner.split('|').map((cell) => cell.trim())
+}
+
+function isTableSeparatorRow(cells: string[]): boolean {
+  return cells.length > 0 && cells.every((cell) => /^:?-{2,}:?$/.test(cell.replace(/\s+/g, '')))
+}
+
+function stripTableCellMarkup(cell: string): string {
+  return cell
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/\*\*|__/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function parseTableMoneyCell(cell: string): number | null {
+  const cleaned = stripTableCellMarkup(cell).replace(/[₦#]/g, '').replace(/\s+/g, '')
+  if (!/^\d[\d,]*(?:\.\d+)?$/.test(cleaned)) return null
+  const value = Number(cleaned.replace(/,/g, ''))
+  return Number.isFinite(value) ? value : null
+}
+
+function parseTableQuantityCell(cell: string): number | null {
+  const cleaned = stripTableCellMarkup(cell).replace(/\s+/g, '')
+  if (!/^\d{1,6}$/.test(cleaned)) return null
+  const value = Number(cleaned)
+  return Number.isInteger(value) && value > 0 ? value : null
+}
+
+/**
+ * Parses a pasted markdown quotation table into priced rows.
+ *
+ * The header names the columns. A row is accepted only when its quantity,
+ * unit price and total are all present and quantity x unit price agrees with
+ * the total. Nothing is guessed: a row that fails the arithmetic is skipped.
+ */
+export function parseMarkdownCommercialTable(text: string): CommercialTableParse {
+  const lines = String(text ?? '').split('\n')
+  const rows: CommercialTableRow[] = []
+  const rowsByLine = new Map<number, CommercialTableRow>()
+  const lineIndexes = new Set<number>()
+  const rejected: CommercialTableParse['rejected'] = []
+
+  let header: { width: number; quantity: number; unitPrice: number; amount: number; description: number } | null = null
+
+  for (let index = 0; index < lines.length; index++) {
+    const cells = splitTableRow(lines[index])
+    if (!cells) {
+      header = null
+      continue
+    }
+    if (isTableSeparatorRow(cells)) {
+      lineIndexes.add(index)
+      continue
+    }
+    if (!header) {
+      const cleaned = cells.map(stripTableCellMarkup)
+      const quantity = cleaned.findIndex((cell) => TABLE_QUANTITY_HEADER.test(cell))
+      const unitPrice = cleaned.findIndex((cell) => TABLE_UNIT_PRICE_HEADER.test(cell))
+      const amount = cleaned.findIndex((cell) => TABLE_AMOUNT_HEADER.test(cell))
+      let description = cleaned.findIndex((cell) => /\bdescription\b/i.test(cell))
+      if (description < 0) description = cleaned.findIndex((cell) => TABLE_DESCRIPTION_HEADER.test(cell))
+      const distinct = new Set([quantity, unitPrice, amount, description])
+      if (quantity >= 0 && unitPrice >= 0 && amount >= 0 && description >= 0 && distinct.size === 4) {
+        header = { width: cells.length, quantity, unitPrice, amount, description }
+        lineIndexes.add(index)
+      }
+      continue
+    }
+    lineIndexes.add(index)
+    if (cells.length < header.width) continue
+    const quantity = parseTableQuantityCell(cells[header.quantity])
+    const unitPrice = parseTableMoneyCell(cells[header.unitPrice])
+    const amount = parseTableMoneyCell(cells[header.amount])
+    const description = stripTableCellMarkup(cells[header.description])
+    if (quantity == null || unitPrice == null || amount == null || !description) continue
+    if (Math.abs(quantity * unitPrice - amount) >= 0.005) {
+      rejected.push({ description, quantity, unitPrice, amount })
+      continue
+    }
+    const row = { description, quantity, unitPrice, amount }
+    rows.push(row)
+    rowsByLine.set(index, row)
+  }
+
+  return { rows, rowsByLine, lineIndexes, rejected }
+}
+
+/**
+ * Every priced row the user's text supplies, in line order: a pasted markdown
+ * table row or a columnar line. Both shapes keep the user's own wording,
+ * quantity, unit price and amount.
+ */
+export function parseCommercialRows(text: string): CommercialTableRow[] {
+  const source = String(text ?? '')
+  const lines = source.split('\n')
+  const table = parseMarkdownCommercialTable(source)
+  const rows: CommercialTableRow[] = []
+  for (let index = 0; index < lines.length; index++) {
+    const tableRow = table.rowsByLine.get(index)
+    if (tableRow) {
+      rows.push(tableRow)
+      continue
+    }
+    if (table.lineIndexes.has(index)) continue
+    const columnar = parseColumnarCommercialLine(lines[index])
+    if (columnar) rows.push(columnar)
+  }
+  return rows
+}
+
 /** Splits one line into a description and an optional quantity/amount. */
 function parseLine(rawLine: string): CommercialListEntry | null {
+  const columnar = parseColumnarCommercialLine(rawLine)
+  if (columnar) {
+    return {
+      rawDescription: columnar.description,
+      description: standardizeDescription(columnar.description),
+      quantity: columnar.quantity,
+      unitPrice: columnar.unitPrice,
+      amount: columnar.amount,
+      amountOnly: false,
+    }
+  }
   let line = rawLine.replace(/\r/g, '').trim()
   if (!line) return null
   line = stripCitationSpanArtifacts(line).trim()
@@ -222,8 +476,27 @@ function parseLine(rawLine: string): CommercialListEntry | null {
  */
 export function parseCommercialList(text: string): CommercialListParse {
   const entries: CommercialListEntry[] = []
-  for (const line of String(text ?? '').split('\n')) {
-    const parsed = parseLine(line)
+  const source = String(text ?? '')
+  const lines = source.split('\n')
+  const table = parseMarkdownCommercialTable(source)
+  for (let index = 0; index < lines.length; index++) {
+    // A pasted quotation table is read by its own parser: header and separator
+    // rows are not descriptions, and a data row is already priced, so it is
+    // never re-read as free text.
+    const tableRow = table.rowsByLine.get(index)
+    if (tableRow) {
+      entries.push({
+        rawDescription: tableRow.description,
+        description: standardizeDescription(tableRow.description),
+        quantity: tableRow.quantity,
+        unitPrice: tableRow.unitPrice,
+        amount: tableRow.amount,
+        amountOnly: false,
+      })
+      continue
+    }
+    if (table.lineIndexes.has(index)) continue
+    const parsed = parseLine(lines[index])
     if (parsed) entries.push(parsed)
   }
 
@@ -251,7 +524,11 @@ export function parseCommercialList(text: string): CommercialListParse {
   const paired = amounts.length === missing.length
   if (paired) {
     missing.forEach((entry, index) => {
-      entry.amount = amounts[index]
+      const amount = amounts[index]
+      entry.amount = amount
+      // A standalone amount is the unit price for a multi-unit line; for a
+      // single unit it is the amount itself.
+      entry.unitPrice = amount
     })
   }
   const stillMissing = missing.filter((entry) => entry.amount === null)
@@ -325,8 +602,9 @@ export function formatCommercialEvidence(parsed: CommercialListParse): string {
       entry.description && entry.description !== entry.rawDescription
         ? ` | presentation-only wording: "${entry.description}"`
         : ''
+    const unit = entry.unitPrice != null && entry.quantity > 1 ? ` | unit price: ${entry.unitPrice}` : ''
     lines.push(
-      `${index + 1}. supplied: "${entry.rawDescription}" | quantity: ${entry.quantity} | amount: ${amount}${presentation}`,
+      `${index + 1}. supplied: "${entry.rawDescription}" | quantity: ${entry.quantity} | amount: ${amount}${unit}${presentation}`,
     )
   })
 
@@ -387,24 +665,22 @@ export interface BoluCommercialRecommendation {
   invalidated?: boolean
 }
 
-function recommendationReason(original: string, recommendation: string): string {
+function recommendationReason(original: string, recommendation: string): string | null {
   if (/²/.test(recommendation) && !/²/.test(original)) {
     return 'Writes the cross-section the supplied words already establish, in the standard unit notation.'
   }
   const words = (value: string) => value.toLowerCase().replace(/[^a-z0-9²]+/g, ' ').trim()
   if (words(original) === words(recommendation)) {
-    return 'Corrects capitalisation or spacing without changing the supplied words.'
+    return null
   }
   return 'Corrects a spelling or compound-word error in the supplied wording.'
 }
 
 /**
- * Detects presentation-only improvements without changing anything.
+ * Detects meaningful wording improvements without changing anything.
  *
- * Each entry keeps the supplied wording as `original` and the exact proposed
- * replacement as `recommendation`. Every recommendation starts `pending`: the
- * proposal draft still carries `original` until the user accepts that exact
- * replacement.
+ * Capitalisation-only or spacing-only differences are skipped; only changes
+ * that clarify unit notation or fix spelling/compound words are offered.
  */
 export function buildCommercialRecommendations(
   items: Array<{ description: string }>,
@@ -414,12 +690,14 @@ export function buildCommercialRecommendations(
     const original = String(item?.description ?? '')
     const recommendation = standardizeDescription(original)
     if (!recommendation || recommendation === original) return
+    const reason = recommendationReason(original, recommendation)
+    if (!reason) return
     recommendations.push({
       id: `line-${index + 1}`,
       itemIndex: index,
       original,
       recommendation,
-      reason: recommendationReason(original, recommendation),
+      reason,
       decision: 'pending',
     })
   })
@@ -503,43 +781,9 @@ export interface CommercialSuggestionInput {
 }
 
 /**
- * Builds optional, grounded suggestions.
- *
- * Each suggestion names a fact about the supplied draft. None of them is
- * applied automatically and none of them blocks the proposal.
+ * Legacy stub retained for compatibility. Fixed suggestion rules were removed;
+ * suggestions are now model-supplied per turn and empty by default.
  */
-export function buildCommercialSuggestions(input: CommercialSuggestionInput): string[] {
-  const suggestions: string[] = []
-  const items = input.items ?? []
-
-  const shorthand = items.filter((item) => isCableShorthand(item.description))
-  if (shorthand.length > 0) {
-    const suggested = standardizeDescription(shorthand[0].description)
-    // Only worth saying when the wording would actually change.
-    if (suggested && suggested !== shorthand[0].description) {
-      suggestions.push(
-        `"${shorthand[0].description}" can be written as "${suggested}" so the unit notation is consistent.`,
-      )
-    }
-  }
-
-  const unpriced = items.filter((item) => !item.unit_price)
-  if (unpriced.length > 0) {
-    suggestions.push(`No amount was supplied for ${unpriced[0].description}.`)
-  }
-
-  const unitless = items.filter((item) => !item.unit && /\d/.test(item.description))
-  if (unitless.length > 0) {
-    suggestions.push(`A unit (for example pcs, m or bags) would make ${unitless[0].description} clearer.`)
-  }
-
-  if (!input.payment_terms) {
-    suggestions.push('Payment terms are not set on this draft.')
-  }
-
-  if (!input.title && items.length > 1) {
-    suggestions.push('A short document title would make this invoice easier to identify later.')
-  }
-
-  return suggestions
+export function buildCommercialSuggestions(_input: CommercialSuggestionInput): string[] {
+  return []
 }

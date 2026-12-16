@@ -356,6 +356,20 @@ export interface BoluGateRecord {
   recordedAt: string
 }
 
+export interface BoluModelSuggestionOption {
+  id: string
+  label: string
+  recommended?: boolean
+  description?: string
+}
+
+export interface BoluModelSuggestion {
+  id: string
+  field: string
+  text: string
+  options?: BoluModelSuggestionOption[]
+}
+
 export interface BoluOperationContract {
   opId: string
   operationType: BoluOperationType
@@ -387,6 +401,10 @@ export interface BoluOperationContract {
   approvalTokenId?: string | null
   /** Server-issued token ids already consumed by a save (replay rejection). */
   consumedApprovalTokenIds?: string[]
+  /** Optional model-supplied suggestions for DecisionCard (up to 3). */
+  modelSuggestions?: BoluModelSuggestion[]
+  /** Optional model-supplied follow-up chips for the latest turn (up to 3). */
+  followUpChips?: string[]
 }
 
 /**
@@ -1372,7 +1390,7 @@ export function validateInvoiceModifyInput(raw: unknown, options?: { documentFam
   // A modification to an existing document must state the value explicitly.
   // Omitted is rejected; explicit null clears an optional field. (F-01)
   if (field && payload.newValue === undefined) {
-    errors.push(`Provide a value for "${field}" — the change is incomplete without one. Use null to clear it.`)
+    errors.push(`Provide a value for "${field}": the change is incomplete without one. Use null to clear it.`)
   }
 
   let newValue: BoluInvoiceModifyPayload['newValue']
@@ -1537,7 +1555,7 @@ export function validateInvoiceModifyInput(raw: unknown, options?: { documentFam
 
   // One item-set concern per proposal: items cannot be combined with groups.
   if (validatedItems && validatedGroupsChange) {
-    errors.push('Change items and groups in one request only within the same scope — I cannot apply both at once.')
+    errors.push('Change items and groups in one request only within the same scope. I cannot apply both at once.')
   }
 
   // Desired extra-charges list (full set after the edit) — optional
@@ -1553,7 +1571,7 @@ export function validateInvoiceModifyInput(raw: unknown, options?: { documentFam
       for (const charge of chargeResult.data) {
         const key = charge.label.toLowerCase()
         if (seen.has(key)) {
-          errors.push(`Duplicate extra charge label "${charge.label}" — labels must be unique in the resulting list.`)
+          errors.push(`Duplicate extra charge label "${charge.label}": labels must be unique in the resulting list.`)
         }
         seen.add(key)
       }
@@ -2069,21 +2087,10 @@ export function clarificationForClientResolution(
     }
   }
 
-  if (resolution.status === 'not_found') {
-    return {
-      id: `clarify-client-${Date.now()}`,
-      reason: `No existing client matches "${resolution.query}".`,
-      questions: [
-        {
-          id: 'client',
-          prompt: 'Search your client directory or enter the exact client name.',
-          options: [],
-          allowFreeText: true,
-        },
-      ],
-    }
-  }
-
+  // A named customer that is not in the directory yet is not a missing
+  // financial fact: the user already gave the name, and the Gate 1 client
+  // picker lets them link or create the record. Asking them to re-enter the
+  // name they just typed is over-asking, so no clarification is attached.
   return undefined
 }
 

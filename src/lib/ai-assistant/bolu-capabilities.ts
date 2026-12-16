@@ -23,7 +23,17 @@ export function getAvailableBoluCapabilities(context: BoluPageContext): BoluCapa
 
 export function matchBoluIntent(message: string, context?: BoluPageContext): BoluCapability | null {
   const normalized = message.toLowerCase()
-  if (/\b(create|make|edit|change|update|delete|remove|record|pay|send)\b/.test(normalized)) return null
+  // A request to prepare or draft a document is an instruction to create, not
+  // a lookup. Without the document verbs here, "Prepare a quotation for
+  // Century Mining" matched search-quotations and the provider was never
+  // asked to propose anything.
+  if (
+    /\b(create|make|draft|prepare|write|issue|generate|raise|produce|edit|change|update|delete|remove|record|pay|send)\b/.test(
+      normalized,
+    )
+  ) {
+    return null
+  }
   // Advance Invoice configuration is a write workflow on an existing parent
   // invoice, not a record lookup; without this it fell through to search.
   if (/\b(advance|configure)\b/.test(normalized)) return null

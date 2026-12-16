@@ -10,7 +10,12 @@
  * and validation status. Calculated values are never produced here.
  */
 
-import { parseCommercialAmount } from './bolu-commercial-language'
+import {
+  parseCommercialAmount,
+  parseCommercialRows,
+  parseMarkdownCommercialTable,
+  standardizeDescription,
+} from './bolu-commercial-language'
 
 export const BOLU_STANDARD_VAT_RATE = 7.5
 /** PENDING CONFIRMATION: ₦1,000 or 1% of pre-discount payable, whichever is greater. */
@@ -120,6 +125,102 @@ export interface BoluCommercialTurnResult {
   state: BoluCommercialState
   response: string | null
   acted: boolean
+}
+
+/** Extracts monetary tokens. Measurements (`60kVA`, `4mm`), quantities
+ * (`20 pieces`) and bare counts (`5 cable trays`) are not amounts.
+ */
+export function extractSuppliedAmounts(text: string): number[] {
+  return unique(extractAmounts(String(text ?? '')).map((entry) => entry.amount))
+}
+
+/**
+ * True when the user's wording explicitly asks for a document to be prepared
+ * or changed: "prepare a quotation", "send me an invoice for ...", "draft an
+ * estimate", or a named customer followed by item details. This is the signal
+ * that the request itself is the instruction, so Bolu prepares the Gate 1
+ * proposal instead of asking whether the user wants one.
+ */
+export function hasBoluDocumentRequest(text: string): boolean {
+  const value = String(text ?? '')
+  return /\b(?:prepare|create|make|draft|write|issue|generate|raise|produce|send|give|need|want|like)\b[\s\S]{0,40}\b(?:invoice|quotation|quote|estimate)\b/i.test(
+    value,
+  )
+}
+
+const CONSENT_PHRASES = [
+  /\byes\b/i,
+  /\bye+p\b/i,
+  /\byeah+\b/i,
+  /\byep\b/i,
+  /\bsure\b/i,
+  /\bok(?:ay)?\b/i,
+  /\balright\b/i,
+  /\bfine\b/i,
+  /\b(?:go|going)\s+ahead\b/i,
+  /\bproceed\b/i,
+  /\b(?:i\s+)?(?:have\s+)?given\s+(?:my\s+)?(?:consent|approval|permission|the\s+go-ahead)\b/i,
+  /\bgive\s+(?:you\s+)?(?:my\s+)?(?:consent|approval|permission|the\s+go-ahead)\b/i,
+  /\b(?:i\s+)?(?:consent|approve|approved|confirm|confirmed)\b/i,
+  /\bdo\s+it\b/i,
+  /\bsounds\s+good\b/i,
+  /\bgo\s+for\s+it\b/i,
+  /\bplease\s+(?:do|go|proceed|create|prepare|make|send)\b/i,
+  /\bcreate\s+(?:it|this|that)\b/i,
+  /\bprepare\s+(?:it|this|that)\b/i,
+  /\b(?:that's|thats|its|it's)\s+fine\b/i,
+]
+
+/**
+ * True when the message is a short affirmative answer ("yes", "go ahead",
+ * "I've given my consent") that acts on a pending proposal.
+ *
+ * Purely conversational replies ("ok thanks", "fine, what about VAT?") and
+ * messages that introduce new figures or item details are excluded: those are
+ * new instructions, not consent to the proposal that is already open.
+ */
+export function isBoluProposalConsent(text: string): boolean {
+  const value = String(text ?? '')
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[\u2014\u2013]/g, ' ')
+    .trim()
+  if (!value || value.length > 80) return false
+  if (value.split(/\s+/).length > 8) return false
+  if (extractAmounts(value).length > 0) return false
+  if (/\d/.test(value) || /[₦$#€£]/.test(value)) return false
+  if (
+    /\b(?:but|however|except|wait|change|instead|actually|cancel|stop|no|nope|not|don't|do\s+not|remove|add|delete|make\s+it|update|edit|hold\s+on|thanks|thank\s+you)\b/.test(
+      value,
+    )
+  ) {
+    return false
+  }
+  return CONSENT_PHRASES.some((pattern) => pattern.test(value))
+}
+
+const APPROVAL_QUESTION =
+  /\b(?:confirm|go\s+ahead|proceed|would\s+you\s+like|do\s+you\s+want|shall\s+i|should\s+i|is\s+it\s+ok(?:ay)?|let\s+me\s+know\s+if|say\s+yes|your\s+consent|consent|approval\s+to|permission\s+to|can\s+i\s+(?:go\s+ahead|proceed|create|prepare|make|draft)|ready\s+to\s+(?:create|prepare|draft))\b/i
+
+/**
+ * The first sentence of an assistant reply that asks whether the user wants
+ * the document to be created, or null when the reply makes no such request.
+ * A question about a missing or ambiguous financial fact (a price, a rate, a
+ * total) is not an approval question and is left alone.
+ */
+export function boluApprovalQuestionIn(text: string): string | null {
+  const sentences = String(text ?? '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .split(/(?<=[?.!])\s+|\n+/)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean)
+  for (const sentence of sentences) {
+    if (!/\?/.test(sentence) && !/^\s*[-*•]?\s*please\s+(?:confirm|let\s+me\s+know|advise|tell\s+me)\b/i.test(sentence)) continue
+    if (APPROVAL_QUESTION.test(sentence) && !/\b(?:price|unit\s+price|rate|vat|wht|discount|total|amount|quantity)\b/i.test(sentence)) {
+      return sentence
+    }
+  }
+  return null
 }
 
 export function createBoluCommercialState(): BoluCommercialState {
@@ -578,13 +679,39 @@ export function interpretBoluCommercialTurn(input: {
   const state = cloneState(input.state ?? createBoluCommercialState())
   const text = String(input.text ?? '')
   const turnId = input.turnId ?? `turn-${state.suppliedAmounts.length + state.billableLines.length + 1}`
-  const amounts = extractAmounts(text)
+  const rawAmounts = extractAmounts(text)
+  // A pasted quotation table and a typed columnar list are the same financial
+  // fact in two shapes: each priced row carries its own description, quantity,
+  // unit price and amount.
+  const columnarLines = parseCommercialRows(text)
+  // A pasted table whose rows did not add up is a question, not a draft: the
+  // figures are the user's own, but they contradict each other, so no line is
+  // written from them and the generic single-amount path is not allowed to
+  // turn the raw table text into a line.
+  const tableParse = parseMarkdownCommercialTable(text)
+  const tableContradiction =
+    tableParse.lineIndexes.size > 0 && tableParse.rows.length === 0 && tableParse.rejected.length > 0
+      ? tableParse.rejected[0]
+      : null
+  // On a columnar list every row's quantity and unit price are financial
+  // facts in their own right, so they are recorded alongside the money tokens.
+  const columnarMentioned = columnarLines.flatMap((line) => [line.quantity, line.unitPrice, line.amount])
+  const amounts = columnarLines.length >= 2
+    ? [
+        ...rawAmounts,
+        ...columnarMentioned.map((amount) => ({ amount, raw: String(amount) })),
+      ]
+    : rawAmounts
   const activities = extractActivities(text)
   const quantity = extractQuantity(text)
   const allIn = /\b(everything|all in|all-in|altogether|together)\b/i.test(text)
   const unitSignal = /\b(each|per unit|per piece)\b|@/i.test(text)
   const serviceDescription = extractServiceDescription(text)
   const statedBasis = detectStatedBasis(text)
+  // One turn prices a list as a whole only when it has at least two columnar
+  // rows (or a columnar line whose amounts are not part of a prose sentence
+  // such as "at ₦2,500 each").
+  const listPricing = columnarLines.length >= 2
   let newQuestion = false
 
   if (statedBasis) {
@@ -654,8 +781,25 @@ export function interpretBoluCommercialTurn(input: {
   const existingAllIn = [...state.suppliedAmounts]
     .reverse()
     .find((entry) => entry.interpretedRole === 'all-inclusive-total')
+  // The user's own money tokens, before columnar row figures are added. A
+  // single amount is read from this list so a one-row list is not mistaken
+  // for several amounts.
+  const rawAmountCount = rawAmounts.length
 
-  if (correctionSignal && amounts.length === 1 && existingAllIn) {
+  if (tableContradiction) {
+    // The user's own table does not add up. Ask about that one row; never
+    // write a line from figures that contradict each other.
+    const label = tableContradiction.description || 'one row'
+    newQuestion = upsertQuestion(state, {
+      id: `table-contradiction-${turnId}`,
+      field: 'lineTotal',
+      question: `The row for ${label} does not add up: ${tableContradiction.quantity ?? '?'} × ${
+        tableContradiction.unitPrice != null ? formatNaira(tableContradiction.unitPrice) : '?'
+      } is not ${tableContradiction.amount != null ? formatNaira(tableContradiction.amount) : '?'}. Which figure is correct?`,
+      material: true,
+      resolved: false,
+    })
+  } else if (correctionSignal && rawAmountCount === 1 && existingAllIn) {
     // A changed amount is a new instruction: the old VAT/discount basis no
     // longer describes it, but unrelated clarified facts are kept.
     existingAllIn.amount = amounts[0].amount
@@ -666,6 +810,52 @@ export function interpretBoluCommercialTurn(input: {
     existingAllIn.validation = 'unvalidated'
     const itemLine = state.billableLines.find((line) => line.home === 'item')
     if (itemLine) itemLine.unitPrice = amounts[0].amount
+  } else if (listPricing) {
+    // A multi-line item list (description, quantity, unit price, amount)
+    // populates the billable lines directly from the user's own rows. Every
+    // row keeps its supplied wording, quantity, unit price and provenance.
+    const lines = [...state.billableLines]
+    const seenIds = new Set(lines.map((line) => line.id))
+    columnarLines.forEach((row, index) => {
+      const id = `line-${turnId}-row-${index + 1}`
+      if (seenIds.has(id)) return
+      seenIds.add(id)
+      lines.push(
+        makeLine({
+          id,
+          description: standardizeDescription(row.description) || row.description,
+          quantity: row.quantity,
+          unitPrice: row.unitPrice,
+          source: 'user',
+        }),
+      )
+    })
+    state.billableLines = lines
+    const recorded = new Set(state.suppliedAmounts.map((entry) => `${entry.amount}:${entry.interpretedRole}`))
+    for (const row of columnarLines) {
+      for (const [amount, role] of [
+        [row.unitPrice, 'unit-price'] as const,
+        [row.quantity, 'other'] as const,
+        [row.amount, 'line-price'] as const,
+      ]) {
+        const key = `${amount}:${role}`
+        if (recorded.has(key)) continue
+        recorded.add(key)
+        state.suppliedAmounts.push({
+          id: `supplied-${turnId}-${state.suppliedAmounts.length + 1}`,
+          amount,
+          provenance: 'supplied',
+          sourceTurn: turnId,
+          sourceText: text,
+          interpretedRole: role,
+          validation: 'unvalidated',
+          basis: null,
+          basisProvenance: null,
+          basisSourceTurn: null,
+        })
+      }
+    }
+    state.questions = state.questions.filter((question) => question.field !== 'amountRole')
   } else if (allIn) {
     const amountEntry = amounts[amounts.length - 1]
     if (amountEntry) {
@@ -719,7 +909,7 @@ export function interpretBoluCommercialTurn(input: {
       ]
       state.questions = state.questions.filter((question) => question.field !== 'amountRole')
     }
-  } else if (unitSignal && amounts.length === 1) {
+  } else if (unitSignal && rawAmountCount === 1) {
     const amountEntry = amounts[0]
     state.suppliedAmounts.push({
       id: `supplied-${turnId}-${state.suppliedAmounts.length + 1}`,
@@ -733,13 +923,16 @@ export function interpretBoluCommercialTurn(input: {
       basisProvenance: null,
       basisSourceTurn: null,
     })
-    state.billableLines.push(makeLine({
-      id: `line-${turnId}-1`,
-      description: serviceDescription ?? cleanDescription(text) ?? 'Item',
-      quantity,
-      unitPrice: amountEntry.amount,
-      source: 'user',
-    }))
+    const lineId = `line-${turnId}-1`
+    if (!state.billableLines.some((line) => line.id === lineId && line.home === 'item')) {
+      state.billableLines.push(makeLine({
+        id: lineId,
+        description: serviceDescription ?? cleanDescription(text) ?? 'Item',
+        quantity,
+        unitPrice: amountEntry.amount,
+        source: 'user',
+      }))
+    }
     state.questions = state.questions.filter((question) => question.field !== 'amountRole')
   } else if (amounts.length > 0 && !discountOnly) {
     const amountEntry = amounts[amounts.length - 1]
@@ -805,6 +998,18 @@ export function interpretBoluCommercialTurn(input: {
     response: newQuestion ? state.clarification?.question ?? null : null,
     acted: newQuestion === false,
   }
+}
+
+/**
+ * One short sentence naming the single amount a real mismatch is about.
+ * Never repeats the same sentence per amount: the first sentence is used and
+ * the same amount is mentioned once.
+ */
+export function formatBoluCommercialMismatch(errors: string[]): string {
+  const first = (errors ?? []).map((entry) => String(entry ?? '').trim()).find(Boolean) ?? ''
+  if (!first) return 'One amount in the draft does not match what you wrote.'
+  const sentence = first.split(/(?<=[.!?])\s+/)[0] ?? first
+  return sentence
 }
 
 export function acceptBoluSuggestion(input: {

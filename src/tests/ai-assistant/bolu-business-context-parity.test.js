@@ -270,8 +270,13 @@ test('unresolved client outcomes keep the proposal and offer a way forward', () 
   assert.equal(ambiguous.payload.items.length, 1)
   assert.equal(ambiguous.clarification.questions[0].options.length, 2)
 
+  // A customer not yet in the directory is named by the user already; the
+  // Gate 1 client picker links or creates the record, so no clarification is
+  // attached and the proposal keeps its items and its resolution for the picker.
   const notFound = withClientResolution(proposal, { status: 'not_found', query: 'Mike' })
-  assert.equal(notFound.clarification.questions[0].allowFreeText, true)
+  assert.equal(notFound.clarification, undefined)
+  assert.equal(notFound.clientResolution.status, 'not_found')
+  assert.equal(notFound.status, 'pending_approval')
   assert.equal(notFound.payload.items.length, 1)
 
   const failed = withClientResolution(proposal, {

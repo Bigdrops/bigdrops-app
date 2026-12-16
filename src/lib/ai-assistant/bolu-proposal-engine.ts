@@ -23,11 +23,12 @@ import {
   computeAuthoritativeTotals,
   type BoluProposal,
   type BoluClientResolution,
+  type BoluModelSuggestion,
 } from './bolu-operations'
-import { buildCommercialSuggestions } from './bolu-commercial-language'
 import { ensureProposalIntegrity } from './bolu-proposal-integrity'
 import { classifyCreateTask } from './bolu-task-ownership'
 import {
+  formatBoluCommercialMismatch,
   interpretBoluCommercialTurn,
   reconcileBoluDiscountTiming,
   reconcileBoluSuppliedTotal,
@@ -104,6 +105,13 @@ export interface InterpretBoluProposalInput {
   /** The user's own wording for this turn, used for commercial-role state. */
   userText?: string
   /**
+   * Earlier user messages of the same task, oldest first. Each is merged into
+   * the commercial state before this turn so a multi-message task (items,
+   * then a payment term) keeps every supplied amount in the state. Omitted,
+   * the state is built from `userText` alone.
+   */
+  priorUserTexts?: string[]
+  /**
    * Live-chat paths set this so every model financial value must be backed by
    * the commercial state, even when the state has no billable line yet.
    */
@@ -115,7 +123,66 @@ export interface InterpretBoluProposalResult {
   proposal: BoluProposal | null
   finalText: string
   mergedFromMessageId: string | null
+  followUpChips?: string[]
   error?: string
+}
+
+const stripDashes = (text: string): string => text.replace(/—/g, ', ').replace(/–/g, '-')
+
+function parseModelSuggestions(raw: unknown): BoluModelSuggestion[] {
+  if (!Array.isArray(raw)) return []
+  const items: BoluModelSuggestion[] = []
+  for (let i = 0; i < raw.length && items.length < 3; i += 1) {
+    const entry = raw[i]
+    if (!entry || typeof entry !== 'object') continue
+    const record = entry as Record<string, unknown>
+    const field = typeof record.field === 'string' ? stripDashes(record.field.trim()) : ''
+    const text = typeof record.text === 'string' ? stripDashes(record.text.trim()) : ''
+    if (!field || !text) continue
+    const options = Array.isArray(record.options)
+      ? record.options
+          .map((opt, optIdx) => {
+            if (typeof opt === 'string' && opt.trim()) {
+              return { id: `opt-${optIdx}`, label: stripDashes(opt.trim()) }
+            }
+            if (opt && typeof opt === 'object') {
+              const o = opt as Record<string, unknown>
+              const label = typeof o.label === 'string' ? stripDashes(o.label.trim()) : ''
+              if (!label) return null
+              return {
+                id: typeof o.id === 'string' && o.id.trim() ? o.id.trim() : `opt-${optIdx}`,
+                label,
+                ...(o.recommended === true ? { recommended: true } : {}),
+                ...(typeof o.description === 'string' && o.description.trim()
+                  ? { description: stripDashes(o.description.trim()) }
+                  : {}),
+              }
+            }
+            return null
+          })
+          .filter((opt): opt is NonNullable<typeof opt> => opt !== null)
+      : undefined
+    items.push({
+      id: typeof record.id === 'string' && record.id.trim() ? record.id.trim() : `suggestion-${i}`,
+      field,
+      text,
+      ...(options && options.length > 0 ? { options } : {}),
+    })
+  }
+  return items
+}
+
+function parseFollowUpChips(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const chips: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const clean = stripDashes(entry.trim())
+    if (!clean || chips.includes(clean)) continue
+    chips.push(clean)
+    if (chips.length >= 3) break
+  }
+  return chips
 }
 
 /**
@@ -160,6 +227,8 @@ export async function interpretBoluProposal(
   }
 
   const rawOp = envelope.rawOperation as Record<string, unknown>
+  const modelSuggestions = parseModelSuggestions(rawOp.suggestions)
+  const followUpChips = parseFollowUpChips(rawOp.followUpChips)
   const opType = rawOp.operationType
   const documentFamily: 'invoice' | 'quotation' | null =
     rawOp.documentFamily === 'invoice' || rawOp.documentFamily === 'quotation'
@@ -296,11 +365,12 @@ export async function interpretBoluProposal(
       // The builder attaches wording recommendations as `pending`. A
       // regenerated proposal therefore starts from supplied wording again: no
       // decision is assumed from an earlier turn.
-      proposal.suggestions = buildCommercialSuggestions({
-        items: proposal.payload.items,
-        payment_terms: proposal.payload.payment_terms,
-        title: proposal.payload.title,
-      })
+      if (modelSuggestions.length > 0) {
+        proposal.modelSuggestions = modelSuggestions
+      }
+      if (followUpChips.length > 0) {
+        proposal.followUpChips = followUpChips
+      }
 
       const clarification = clarificationForClientResolution(resolution)
       if (clarification) {
@@ -321,11 +391,38 @@ export async function interpretBoluProposal(
           previous && previous.operationType === 'create-document'
             ? previous.commercialState
             : undefined
+        // Earlier user messages of this task contribute to the same state, so
+        // an amount supplied two messages ago is still the user's wording.
+        const priorTexts = (input.priorUserTexts ?? [])
+          .map((text) => String(text ?? '').trim())
+          .filter(Boolean)
+          // The current turn is interpreted on its own below; a caller that
+          // passes the full thread must not have it replayed twice.
+          .filter((text) => text !== String(input.userText ?? '').trim())
+        let commercialState = previousCommercial ?? undefined
+        // Earlier user messages of this task are the user's own wording, so an
+        // amount given a message or two ago is still "supplied". Only replay
+        // when there is no open draft whose commercial state already folded
+        // those messages in; replaying over that state would duplicate lines.
+        // Each replayed message gets its own position-based turn id.
+        if (!previousCommercial) {
+          for (let index = 0; index < priorTexts.length; index++) {
+            commercialState = interpretBoluCommercialTurn({
+              state: commercialState ?? null,
+              text: priorTexts[index],
+              turnId: `prior-${index + 1}`,
+            }).state
+          }
+        }
         let commercial = interpretBoluCommercialTurn({
-          state: previousCommercial ?? null,
+          state: commercialState ?? null,
           text: input.userText,
-          turnId: `turn-${Date.now()}`,
+          turnId: `current-${priorTexts.length + 1}`,
         }).state
+        const suppliedAmounts = commercial.suppliedAmounts.map((entry) => ({
+          amount: entry.amount,
+          provenance: entry.provenance,
+        }))
 
         const allIn = [...commercial.suppliedAmounts]
           .reverse()
@@ -373,6 +470,9 @@ export async function interpretBoluProposal(
             modelPayload: proposal.payload,
             commercialState: commercial,
             enforceTaxOwnership: input.enforceCommercialState === true,
+            // Amounts the user actually wrote in this task (earlier messages
+            // included) are accepted with provenance "supplied".
+            suppliedAmounts,
           })
           if (derivation.ok) {
             proposal.payload = derivation.payload
@@ -403,7 +503,9 @@ export async function interpretBoluProposal(
             const question = {
               id: 'commercial-discrepancy',
               field: 'commercialDiscrepancy',
-              question: `I found a mismatch between your wording and the draft: ${'errors' in derivation ? derivation.errors.join(' ') : ''} Keep it in one place and I will prepare it again.`,
+              // One short sentence naming the single amount in question; the
+              // remaining errors stay in the state for diagnostics only.
+              question: formatBoluCommercialMismatch('errors' in derivation ? derivation.errors : []),
               material: true,
               resolved: false,
             }
@@ -463,6 +565,7 @@ export async function interpretBoluProposal(
       proposal: parsedProposal ? ensureProposalIntegrity(parsedProposal) : null,
       finalText,
       mergedFromMessageId,
+      ...(followUpChips.length > 0 ? { followUpChips } : {}),
     }
   }
 
@@ -568,6 +671,7 @@ export async function interpretBoluProposal(
       proposal: parsedProposal ? ensureProposalIntegrity(parsedProposal) : null,
       finalText,
       mergedFromMessageId: null,
+      ...(followUpChips.length > 0 ? { followUpChips } : {}),
     }
   }
 
@@ -576,5 +680,6 @@ export async function interpretBoluProposal(
     proposal: null,
     finalText,
     mergedFromMessageId: null,
+    ...(followUpChips.length > 0 ? { followUpChips } : {}),
   }
 }
