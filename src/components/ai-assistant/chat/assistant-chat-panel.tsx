@@ -9,7 +9,7 @@ import type {
   BoluClientSearchResult,
 } from '@/lib/ai-assistant/bolu-data'
 import { formatNaira } from '@/lib/formatters/money'
-import { ProposalClarificationCard, ProposalClientPicker, ProposalCommercialBreakdown, AdvanceConfigPreview } from './assistant-chat-parts'
+import { ProposalClientPicker, ProposalCommercialBreakdown, AdvanceConfigPreview } from './assistant-chat-parts'
 
 export interface DocumentArtifactState {
   number: string
@@ -43,7 +43,6 @@ export function InvoicePanel({
   onSearchClients,
   onSelectClient,
   onCreateClient,
-  onAnswerClarification,
   onReturnToReview,
 }: {
   proposal?: BoluProposal | null
@@ -59,11 +58,6 @@ export function InvoicePanel({
     opId: string,
     input: BoluClientCreateInput,
   ) => Promise<BoluClientCreationOutcome>
-  onAnswerClarification?: (
-    opId: string,
-    questionId: string,
-    answer: { optionId?: string; text?: string },
-  ) => void | Promise<unknown>
   /** Reopens Gate 1 review; the earlier approval no longer authorizes a save. */
   onReturnToReview?: (opId: string) => void | Promise<unknown>
 }) {
@@ -428,17 +422,6 @@ export function InvoicePanel({
             {proposal ? <ProposalCommercialBreakdown proposal={proposal} /> : null}
             </>
             )}
-
-            {/* Contextual clarification for the pending operation */}
-            {proposal && isCreate && isPendingGate1 && proposal.clarification && onAnswerClarification ? (
-              <ProposalClarificationCard
-                clarification={proposal.clarification}
-                disabled={!isPendingGate1}
-                onAnswer={(questionId, answer) =>
-                  onAnswerClarification(proposal.opId, questionId, answer)
-                }
-              />
-            ) : null}
 
             {/* Review Status Messages */}
             {isPendingGate1 ? (

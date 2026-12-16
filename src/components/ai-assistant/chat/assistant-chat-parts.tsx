@@ -3,11 +3,9 @@ import { Check, Loader2, Sparkles, AlertCircle, FileCheck, FileText, ShieldAlert
 import type {
   BoluAdvanceConfigProposal,
   BoluAdvanceFieldKey,
-  BoluClarification,
   BoluClientResolution,
   BoluProposal,
 } from '@/lib/ai-assistant/bolu-operations'
-import type { BoluCommercialRecommendation } from '@/lib/ai-assistant/bolu-commercial-language'
 import { describeBoluDiscountTiming, describeBoluVatRate } from '@/lib/ai-assistant/bolu-commercial-state'
 import type {
   BoluClientCreateInput,
@@ -36,7 +34,7 @@ const ADVANCE_FIELD_LABELS: Record<BoluAdvanceFieldKey, string> = {
 }
 
 function formatAdvanceValue(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === '') return '—'
+  if (value === null || value === undefined || value === '') return '-'
   return String(value)
 }
 
@@ -75,7 +73,7 @@ export function AdvanceConfigPreview({ proposal }: { proposal: BoluAdvanceConfig
         <span>{action}</span>
       </div>
       <p className="ac-advance-target">
-        Advance on invoice <code>{proposal.targetDocumentNumber || '—'}</code>
+        Advance on invoice <code>{proposal.targetDocumentNumber || '-'}</code>
       </p>
       {isRemove ? (
         <div className="ac-advance-rows" aria-label="Configuration to be removed">
@@ -139,12 +137,12 @@ const MODIFY_CHARGE_FIELDS = new Set(['workmanship', 'transportation', 'shipping
 
 /** Readable cell for a modify diff value — rich text summarized, charges as naira. */
 function formatModifyCell(field: string | undefined, value: unknown): string {
-  if (value === undefined) return '—'
-  if (value === null) return '—'
-  if (typeof value === 'object') return plainTextOf(value).trim() || '—'
+  if (value === undefined) return '-'
+  if (value === null) return '-'
+  if (typeof value === 'object') return plainTextOf(value).trim() || '-'
   if (field && MODIFY_CHARGE_FIELDS.has(field)) return formatNaira(Number(value) || 0)
   const text = String(value).trim()
-  return text.length > 0 ? text : '—'
+  return text.length > 0 ? text : '-'
 }
 
 const CALC_INPUT_LABELS: Record<string, string> = {
@@ -157,7 +155,7 @@ const CALC_INPUT_LABELS: Record<string, string> = {
 }
 
 function formatCalcCell(key: string, value: unknown): string {
-  if (value === undefined || value === null) return '—'
+  if (value === undefined || value === null) return '-'
   if (key === 'discountType' || key === 'whtType') {
     return value === 'percent' ? 'Percentage' : value === 'fixed' ? 'Fixed amount' : String(value)
   }
@@ -221,7 +219,7 @@ function ModifyDiffPanel({ proposal }: { proposal: BoluProposal & { operationTyp
       const before = oldList.find((c) => c.label.toLowerCase() === key) ?? null
       const after = newList.find((c) => c.label.toLowerCase() === key) ?? null
       const fmt = (charge: typeof before) =>
-        charge ? `${formatNaira(charge.value)}${charge.withTax ? ' · VAT' : ''}` : '—'
+        charge ? `${formatNaira(charge.value)}${charge.withTax ? ' · VAT' : ''}` : '-'
       chargeRows.push({
         key,
         before: fmt(before),
@@ -251,7 +249,7 @@ function ModifyDiffPanel({ proposal }: { proposal: BoluProposal & { operationTyp
   return (
     <section className="ac-advance ac-modify-diff" aria-label="Document changes">
       <p className="ac-advance-target">
-        On {documentNoun} <code className="font-mono">{proposal.targetDocumentNumber || '—'}</code>
+        On {documentNoun} <code className="font-mono">{proposal.targetDocumentNumber || '-'}</code>
       </p>
       <div className="ac-advance-rows" aria-label="Document changes">
         {proposal.field ? (
@@ -299,8 +297,8 @@ function ModifyDiffPanel({ proposal }: { proposal: BoluProposal & { operationTyp
       {clearingToZero ? (
         <p className="ac-advance-clamp" role="status">
           {proposal.field === 'valid_until'
-            ? 'This clears the quotation validity date — the quotation will have no expiration date.'
-            : `This clears the ${MODIFY_FIELD_LABELS[proposal.field!]} to zero — the charge will no longer be applied on this document.`}
+            ? 'This clears the quotation validity date: the quotation will have no expiration date.'
+            : `This clears the ${MODIFY_FIELD_LABELS[proposal.field!]} to zero: the charge will no longer be applied on this document.`}
         </p>
       ) : null}
     </section>
@@ -356,7 +354,7 @@ function ModifyFieldsPanel({ proposal }: { proposal: ModifyFieldProposal }) {
       rows.push({
         key: `${family}:added:${after.id ?? after.label}:${after.value}`,
         noun,
-        before: '—',
+        before: '-',
         after: `${after.label}: ${after.value}`,
         kind: 'added',
       })
@@ -505,7 +503,7 @@ function ModifyLifecyclePanel({ proposal }: { proposal: ModifyFieldProposal }) {
         <span>{actionNoun}</span>
       </div>
       <p className="ac-advance-target">
-        On {isQuotation ? 'quotation' : 'invoice'} <code className="font-mono">{proposal.targetDocumentNumber || '—'}</code>
+        On {isQuotation ? 'quotation' : 'invoice'} <code className="font-mono">{proposal.targetDocumentNumber || '-'}</code>
       </p>
       <div className="ac-advance-rows" aria-label="Status transition">
         <span className="ac-advance-key">Document status</span>
@@ -715,7 +713,7 @@ export function proposalPlainText(proposal: BoluProposal): string {
         const before = oldList.find((charge) => charge.label.toLowerCase() === label)
         const after = newList.find((charge) => charge.label.toLowerCase() === label)
         const fmt = (charge: typeof before) =>
-          charge ? `${formatNaira(charge.value)}${charge.withTax ? ' (VAT)' : ''}` : '—'
+          charge ? `${formatNaira(charge.value)}${charge.withTax ? ' (VAT)' : ''}` : '-'
         const tag = !before ? ' [new]' : !after ? ' [removed]' : ''
         lines.push(`${(before ?? after)?.label ?? label}: ${fmt(before)} -> ${fmt(after)}${tag}`)
       }
@@ -1291,183 +1289,11 @@ export function ProposalClientPicker({
 }
 
 /**
- * ProposalClarificationCard — compact, reusable questions for one pending
- * operation. An answer updates the draft only and never authorizes a write.
- */
-export function ProposalClarificationCard({
-  clarification,
-  disabled = false,
-  onAnswer,
-}: {
-  clarification: BoluClarification
-  disabled?: boolean
-  onAnswer: (questionId: string, answer: { optionId?: string; text?: string }) => void | Promise<unknown>
-}) {
-  const [textAnswers, setTextAnswers] = useState<Record<string, string>>({})
-  const [submitting, setSubmitting] = useState<string | null>(null)
-
-  const answer = async (questionId: string, value: { optionId?: string; text?: string }) => {
-    setSubmitting(questionId)
-    try {
-      await onAnswer(questionId, value)
-    } finally {
-      setSubmitting(null)
-    }
-  }
-
-  return (
-    <section
-      className="ac-card-clarify mt-3 rounded-xl border border-[var(--ac-line)] bg-[var(--ac-muted-surface)] p-2.5"
-      aria-label="Bolu needs more information"
-    >
-      <p className="flex items-start gap-1.5 text-[11px] font-medium text-[var(--ac-ink)]">
-        <Sparkles className="mt-0.5 size-3.5 shrink-0 text-[var(--ac-accent)]" aria-hidden="true" />
-        <span>{clarification.reason}</span>
-      </p>
-
-      <div className="mt-2 space-y-2">
-        {clarification.questions.map((question) => (
-          <div key={question.id}>
-            <p className="text-[11px] text-[var(--ac-muted)]">{question.prompt}</p>
-            {question.options.length > 0 ? (
-              <div role="group" aria-label={question.prompt} className="mt-1 flex flex-wrap gap-1.5">
-                {question.options.map((option) => (
-                  <button
-                    key={option.id}
-                    type="button"
-                    disabled={disabled || submitting === question.id}
-                    onClick={() => void answer(question.id, { optionId: option.id })}
-                    className="rounded-full border border-[var(--ac-line)] bg-[var(--ac-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ac-ink)] hover:border-[var(--ac-accent)] disabled:opacity-50"
-                    title={option.description}
-                  >
-                    {option.label}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            {question.allowFreeText ? (
-              <form
-                className="mt-1.5 flex items-center gap-1.5"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  const value = textAnswers[question.id]?.trim() ?? ''
-                  if (!value) return
-                  void answer(question.id, { text: value })
-                  setTextAnswers((prev) => ({ ...prev, [question.id]: '' }))
-                }}
-              >
-                <input
-                  value={textAnswers[question.id] ?? ''}
-                  disabled={disabled || submitting === question.id}
-                  onChange={(event) =>
-                    setTextAnswers((prev) => ({ ...prev, [question.id]: event.target.value }))
-                  }
-                  aria-label={`Your answer: ${question.prompt}`}
-                  placeholder="Type your answer"
-                  className="min-w-0 flex-1 rounded-lg border border-[var(--ac-line)] bg-[var(--ac-surface)] px-2 py-1 text-[11px] text-[var(--ac-ink)]"
-                />
-                <button
-                  type="submit"
-                  disabled={disabled || submitting === question.id}
-                  className="shrink-0 rounded-lg border border-[var(--ac-line)] px-2 py-1 text-[11px] font-semibold text-[var(--ac-ink)] disabled:opacity-50"
-                >
-                  Answer
-                </button>
-              </form>
-            ) : null}
-          </div>
-        ))}
-      </div>
-
-      <p className="mt-2 text-[10px] leading-relaxed text-[var(--ac-muted)]">
-        Answering updates this draft only. Nothing is saved until you approve the changes and confirm the
-        save.
-      </p>
-    </section>
-  )
-}
-
-/**
  * A document number is only shown when it comes from an authoritative source:
  * `{PREFIX}-{serial}` as allocated by the numbering engine. Draft placeholders
  * such as `INV-DRAFT` never match, so the card cannot imply a reserved number.
  */
 const AUTHORITATIVE_DOCUMENT_NUMBER = /^[A-Z0-9]{2,6}-\d{3,}$/
-
-/**
- * ProposalRecommendations — original wording, the exact recommendation and the
- * user's decision, one line at a time. Nothing here changes the draft: an
- * accepted wording is applied only when Gate 1 is approved.
- */
-function ProposalRecommendations({
-  recommendations,
-  pending,
-  onDecide,
-}: {
-  recommendations: BoluCommercialRecommendation[]
-  pending: boolean
-  onDecide?: (recommendationId: string, decision: 'accepted' | 'kept') => void
-}) {
-  if (recommendations.length === 0) return null
-
-  return (
-    <div className="mt-2 rounded-lg border border-[var(--ac-line)] bg-[var(--ac-muted-surface)] p-2 space-y-1.5">
-      <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ac-muted)]">
-        Wording recommendations
-      </p>
-      <ul className="space-y-2">
-        {recommendations.map((rec) => {
-          const canDecide = pending && Boolean(onDecide) && !rec.applied && !rec.invalidated
-          const outcome = rec.invalidated
-            ? 'Not applied — the line changed after this was recommended.'
-            : rec.applied
-              ? 'Applied to the approved draft.'
-              : rec.decision === 'accepted'
-                ? 'Accepted — applied when you approve this proposal.'
-                : rec.decision === 'kept'
-                  ? 'Original wording kept.'
-                  : 'Pending — the supplied wording stays as written until you choose.'
-          return (
-            <li key={rec.id} className="space-y-0.5 text-[11px] text-[var(--ac-ink)]">
-              <p>
-                <span className="font-semibold">Original:</span> {rec.original}
-              </p>
-              <p>
-                <span className="font-semibold">Recommendation:</span> {rec.recommendation}
-              </p>
-              <p className="text-[var(--ac-muted)]">
-                <span className="font-semibold">Reason:</span> {rec.reason}
-              </p>
-              {canDecide ? (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    aria-pressed={rec.decision === 'accepted'}
-                    className="rounded-md border border-[var(--ac-line)] bg-[var(--ac-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ac-ink)] hover:border-[var(--ac-accent)]"
-                    onClick={() => onDecide?.(rec.id, 'accepted')}
-                  >
-                    Accept wording
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={rec.decision === 'kept'}
-                    className="rounded-md border border-[var(--ac-line)] bg-[var(--ac-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ac-muted)] hover:text-[var(--ac-ink)]"
-                    onClick={() => onDecide?.(rec.id, 'kept')}
-                  >
-                    Keep original
-                  </button>
-                  <span className="text-[10px] text-[var(--ac-muted)]">{outcome}</span>
-                </div>
-              ) : (
-                <p className="text-[10px] text-[var(--ac-muted)]">{outcome}</p>
-              )}
-            </li>
-          )
-        })}
-      </ul>
-    </div>
-  )
-}
 
 /**
  * ProposalCardView — Two-Gate Operation Decision Surface (DEC-05)
@@ -1485,9 +1311,9 @@ export function ProposalCardView({
   onSearchClients,
   onSelectClient,
   onCreateClient,
-  onAnswerClarification,
   onReturnToReview,
-  onDecideRecommendation,
+  pendingDecisionCount = 0,
+  onReopenDecisions,
   compact = false,
 }: {
   proposal: BoluProposal
@@ -1498,14 +1324,10 @@ export function ProposalCardView({
   onSearchClients?: (term: string) => Promise<BoluClientSearchResult>
   onSelectClient?: (client: BoluClientMatch) => void | Promise<unknown>
   onCreateClient?: (input: BoluClientCreateInput) => Promise<BoluClientCreationOutcome>
-  onAnswerClarification?: (
-    questionId: string,
-    answer: { optionId?: string; text?: string },
-  ) => void | Promise<unknown>
   /** Reopens Gate 1 review; the earlier approval no longer authorizes a save. */
   onReturnToReview?: () => void | Promise<unknown>
-  /** Accept or keep one wording recommendation. Never approves Gate 1. */
-  onDecideRecommendation?: (recommendationId: string, decision: 'accepted' | 'kept') => void
+  pendingDecisionCount?: number
+  onReopenDecisions?: () => void
   compact?: boolean
 }) {
   const titleId = useId()
@@ -1607,9 +1429,6 @@ export function ProposalCardView({
       : null
   const displayedVatPercent = vatOwnership?.rate ?? vatPercent
 
-  const recommendations =
-    'commercialRecommendations' in proposal ? proposal.commercialRecommendations ?? [] : []
-
   const [submittingGate1, setSubmittingGate1] = useState(false)
 
   const handleApprove = async () => {
@@ -1652,6 +1471,15 @@ export function ProposalCardView({
           <span className="truncate">{kindLabel}</span>
         </span>
         <span className="flex shrink-0 items-center gap-1">
+          {isPendingGate1 && pendingDecisionCount > 0 && onReopenDecisions ? (
+            <button
+              type="button"
+              onClick={onReopenDecisions}
+              className="rounded-full border border-[var(--ac-line)] bg-[var(--ac-muted-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ac-accent)] hover:border-[var(--ac-accent)]"
+            >
+              Decisions ({pendingDecisionCount})
+            </button>
+          ) : null}
           <CopyButton
             value={proposalPlainText(proposal)}
             label="Copy"
@@ -1871,36 +1699,6 @@ export function ProposalCardView({
 
       {/* Commercial charges: fixed charges stay separate from custom charges */}
       <ProposalCommercialBreakdown proposal={proposal} />
-
-      {/* Optional, grounded improvements. Nothing here is applied silently. */}
-      {isCreate && isPendingGate1 && proposal.suggestions && proposal.suggestions.length > 0 ? (
-        <div className="mt-2 rounded-lg border border-[var(--ac-line)] bg-[var(--ac-muted-surface)] p-2 space-y-1">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ac-muted)]">
-            Suggestions
-          </p>
-          <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[var(--ac-ink)]">
-            {proposal.suggestions.map((suggestion, index) => (
-              <li key={index}>{suggestion}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {/* Original wording, exact recommendation and the boss's decision. */}
-      <ProposalRecommendations
-        recommendations={recommendations}
-        pending={isPendingGate1}
-        onDecide={onDecideRecommendation}
-      />
-
-      {/* Reusable contextual clarification for the pending operation */}
-      {isCreate && isPendingGate1 && proposal.clarification && onAnswerClarification ? (
-        <ProposalClarificationCard
-          clarification={proposal.clarification}
-          disabled={!isPendingGate1}
-          onAnswer={onAnswerClarification}
-        />
-      ) : null}
 
       {/* Document number: only an authoritative value is ever shown. A draft
           placeholder is never presented as the document's number. */}

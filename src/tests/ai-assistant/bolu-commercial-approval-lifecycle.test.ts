@@ -334,14 +334,11 @@ test('Gate 1 approval applies accepted wording in the reducer and the live hook'
   assert.match(hook, /decideBoluCommercialRecommendation\(/)
 })
 
-test('The Gate 1 card shows original, recommendation and reason with both decisions', () => {
+test('The Gate 1 proposal card no longer renders wording recommendations or clarifications', () => {
   const parts = readSource('src/components/ai-assistant/chat/assistant-chat-parts.tsx')
-  assert.match(parts, /Wording recommendations/)
-  assert.match(parts, /Original:/)
-  assert.match(parts, /Recommendation:/)
-  assert.match(parts, /Reason:/)
-  assert.match(parts, /Accept wording/)
-  assert.match(parts, /Keep original/)
+  assert.doesNotMatch(parts, /Wording recommendations/)
+  assert.doesNotMatch(parts, /ProposalRecommendations/)
+  assert.doesNotMatch(parts, /ProposalClarificationCard/)
 })
 
 test('Detection helpers still produce the approved safe wording', () => {

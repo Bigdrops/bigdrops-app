@@ -121,7 +121,7 @@ export function formatFactAnswer(facts: Awaited<ReturnType<typeof readBoluContex
       ]
         .filter(Boolean)
         .join(' · ')
-      return `• ${label}${detail ? ` — ${detail}` : ''}`
+      return `• ${label}${detail ? `: ${detail}` : ''}`
     })
     .join('\n')
 }

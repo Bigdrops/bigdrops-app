@@ -436,7 +436,7 @@ export function applyPresentationPatch(
       summary.push('Signatory removed.')
     } else if (resolution.signatory && typeof resolution.signatory === 'object') {
       subtree.signatoryId = resolution.signatory.id
-      rows.push(row('Signatory', signatoryPersisted ? 'Set' : 'Not set', `${resolution.signatory.name}${resolution.signatory.role ? ` — ${resolution.signatory.role}` : ''}`))
+      rows.push(row('Signatory', signatoryPersisted ? 'Set' : 'Not set', `${resolution.signatory.name}${resolution.signatory.role ? ` (${resolution.signatory.role})` : ''}`))
       summary.push(`Signatory set to ${resolution.signatory.name}${resolution.signatory.role ? ` (${resolution.signatory.role})` : ''}.`)
     } else {
       errors.push('The requested signatory could not be resolved to a single authorised signatory in this business entity.')

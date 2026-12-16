@@ -84,9 +84,9 @@ export function AssistantThread({
   onSearchClients,
   onSelectClient,
   onCreateClient,
-  onAnswerClarification,
   onReturnToReview,
-  onDecideRecommendation,
+  pendingDecisionCount = 0,
+  onReopenDecisions,
   onStopPending,
   onEditMessage,
   onRegenerateMessage,
@@ -113,19 +113,10 @@ export function AssistantThread({
     opId: string,
     input: BoluClientCreateInput,
   ) => Promise<BoluClientCreationOutcome>
-  onAnswerClarification?: (
-    opId: string,
-    questionId: string,
-    answer: { optionId?: string; text?: string },
-  ) => void | Promise<unknown>
   /** Reopens Gate 1 review; the earlier approval no longer authorizes a save. */
   onReturnToReview?: (opId: string) => void | Promise<unknown>
-  /** Accept or keep one wording recommendation. Never approves Gate 1. */
-  onDecideRecommendation?: (
-    opId: string,
-    recommendationId: string,
-    decision: 'accepted' | 'kept',
-  ) => void
+  pendingDecisionCount?: number
+  onReopenDecisions?: (opId: string) => void
   /** Stops the pending request/switch before the first assistant token arrives. */
   onStopPending?: () => void
   onEditMessage?: (message: ProductionBoluMessage) => void
@@ -390,26 +381,16 @@ export function AssistantThread({
                           ? (input) => onCreateClient(message.proposal!.opId, input)
                           : undefined
                       }
-                      onAnswerClarification={
-                        onAnswerClarification
-                          ? (questionId, answer) =>
-                              onAnswerClarification(message.proposal!.opId, questionId, answer)
-                          : undefined
-                      }
                       onReturnToReview={
                         onReturnToReview
                           ? () => onReturnToReview(message.proposal!.opId)
                           : undefined
                       }
-                      onDecideRecommendation={
-                        onDecideRecommendation
-                          ? (recommendationId, decision) =>
-                              onDecideRecommendation(
-                                message.proposal!.opId,
-                                recommendationId,
-                                decision,
-                              )
-                          : undefined
+                      pendingDecisionCount={
+                        message.proposal.status === 'pending_approval' ? pendingDecisionCount : 0
+                      }
+                      onReopenDecisions={
+                        onReopenDecisions ? () => onReopenDecisions(message.proposal!.opId) : undefined
                       }
                     />
                   </div>

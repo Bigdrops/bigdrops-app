@@ -7,6 +7,7 @@ import { AssistantComposer } from './assistant-chat-composer'
 import { AssistantThread } from './assistant-chat-thread'
 import { AssistantRail } from './assistant-chat-rail'
 import { InvoicePanel } from './assistant-chat-panel'
+import { DecisionCard, type DecisionCardItem, type DecisionCardOption } from './DecisionCard'
 import { ModelPill, type ActiveModelInfo, type SelectedModelTarget } from './assistant-chat-model-pill'
 import { ModelNegotiationPrompt } from './assistant-model-negotiation'
 import { BoluOfflineBanner } from './BoluOfflineBanner'
@@ -168,6 +169,8 @@ export function BoluChatWorkspace({
   // expanded on wider viewports. Re-collapsed when the phone layout returns or
   // a different suggestion set arrives.
   const [suggestionsExpanded, setSuggestionsExpanded] = useState<boolean>(() => viewport !== 'fold-closed')
+  const [deferredDecisionOpId, setDeferredDecisionOpId] = useState<string | null>(null)
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<Record<string, boolean>>({})
 
   const logRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
@@ -182,62 +185,63 @@ export function BoluChatWorkspace({
   useEffect(() => {
     let active = true
     async function loadLivePool() {
+      let status: Awaited<ReturnType<typeof boluProviderApi.getStatus>>
       try {
-        const status = await boluProviderApi.getStatus()
+        status = await boluProviderApi.getStatus()
+      } catch (firstError) {
         if (!active) return
-
-        const conns = status.connections ?? []
-        setConnections(conns)
-
-        const primaryConn =
-          conns.find((c) => c.id === status.routing?.primaryConnectionId) ??
-          conns.find((c) => c.isEnabled) ??
-          conns[0]
-
-        if (primaryConn) {
-          setActiveProvider({
-            id: primaryConn.providerId || primaryConn.id,
-            label: primaryConn.name || primaryConn.providerId,
-            model: primaryConn.model,
-            isConfigured: true,
-          })
-
-          // Maintain Auto selection as default; only fall back to Auto if an explicitly pinned model was deleted
-          setSelectedModel((prev) => {
-            if (!prev || prev.connectionId === 'auto') return null
-            if (conns.some((c) => c.id === prev.connectionId && c.isEnabled)) {
-              return prev
-            }
-            try {
-              localStorage.removeItem('bolu_active_model_target')
-            } catch {}
-            return null
-          })
-        } else if (status.runtime?.provider && status.runtime.provider !== 'unconfigured') {
-          setActiveProvider({
-            id: status.runtime.provider,
-            label: status.runtime.provider,
-            model: status.runtime.model || 'Default',
-            isConfigured: true,
-          })
-        } else {
-          setActiveProvider({
-            id: 'none',
-            label: 'AI Not Configured',
-            model: 'Setup Required',
-            isConfigured: false,
-          })
+        try {
+          status = await boluProviderApi.getStatus()
+          console.warn('[BoluChatWorkspace] live pool status retry succeeded')
+        } catch (retryError) {
+          // Keep the last known pool state: one failed sync must not show a red error.
+          console.warn('[BoluChatWorkspace] live pool status retry failed; keeping last known pool state', retryError)
+          return
         }
-      } catch (err) {
-        if (active) {
-          console.warn('[BoluChatWorkspace] Could not load live backend pool:', err)
-          setActiveProvider({
-            id: 'none',
-            label: 'AI Not Configured',
-            model: 'Setup Required',
-            isConfigured: false,
-          })
-        }
+      }
+      if (!active) return
+
+      const conns = status.connections ?? []
+      setConnections(conns)
+
+      const primaryConn =
+        conns.find((c) => c.id === status.routing?.primaryConnectionId) ??
+        conns.find((c) => c.isEnabled) ??
+        conns[0]
+
+      if (primaryConn) {
+        setActiveProvider({
+          id: primaryConn.providerId || primaryConn.id,
+          label: primaryConn.name || primaryConn.providerId,
+          model: primaryConn.model,
+          isConfigured: true,
+        })
+
+        // Maintain Auto selection as default; only fall back to Auto if an explicitly pinned model was deleted
+        setSelectedModel((prev) => {
+          if (!prev || prev.connectionId === 'auto') return null
+          if (conns.some((c) => c.id === prev.connectionId && c.isEnabled)) {
+            return prev
+          }
+          try {
+            localStorage.removeItem('bolu_active_model_target')
+          } catch {}
+          return null
+        })
+      } else if (status.runtime?.provider && status.runtime.provider !== 'unconfigured') {
+        setActiveProvider({
+          id: status.runtime.provider,
+          label: status.runtime.provider,
+          model: status.runtime.model || 'Default',
+          isConfigured: true,
+        })
+      } else {
+        setActiveProvider({
+          id: 'none',
+          label: 'AI Not Configured',
+          model: 'Setup Required',
+          isConfigured: false,
+        })
       }
     }
     void loadLivePool()
@@ -335,7 +339,6 @@ export function BoluChatWorkspace({
     confirmGate2Save,
     cancelGate2Save,
     returnGate1ToReview,
-    decideGate1Recommendation,
     searchProposalClients,
     selectProposalClient,
     createProposalClient,
@@ -469,6 +472,48 @@ export function BoluChatWorkspace({
     if (actionable && viewport !== 'fold-closed') setPanelOpen(true)
   }, [activeProposal, viewport])
 
+  const decisionItems = useMemo<DecisionCardItem[]>(() => {
+    if (!activeProposal || activeProposal.status !== 'pending_approval') return []
+    const items: DecisionCardItem[] = []
+    const clarification =
+      'clarification' in activeProposal ? activeProposal.clarification : undefined
+    for (const q of clarification?.questions ?? []) {
+      items.push({
+        id: q.id,
+        kind: 'clarification',
+        prompt: q.prompt,
+        options: (q.options ?? []).map((opt) => ({
+          id: opt.id,
+          label: opt.label,
+          description: opt.description,
+        })),
+        allowFreeText: q.allowFreeText ?? true,
+      })
+    }
+    for (const sug of activeProposal.modelSuggestions ?? []) {
+      const dismissKey = `${activeProposal.opId}:${sug.id}`
+      if (dismissedSuggestions[dismissKey]) continue
+      items.push({
+        id: sug.id,
+        kind: 'suggestion',
+        field: sug.field,
+        prompt: sug.text,
+        options: (sug.options ?? []).map((opt) => ({
+          id: opt.id,
+          label: opt.label,
+          recommended: opt.recommended,
+          description: opt.description,
+        })),
+        allowFreeText: true,
+      })
+    }
+    return items
+  }, [activeProposal, dismissedSuggestions])
+
+  useEffect(() => {
+    setDeferredDecisionOpId(null)
+  }, [activeProposal?.opId])
+
   // Dynamic Suggestions: starters for empty conversations, contextual follow-ups for active.
   // Declared at top level before early returns to preserve strict React hook ordering across open/closed states.
   const isStarter = messages.length === 0
@@ -479,6 +524,16 @@ export function BoluChatWorkspace({
         conversationId: activeConversationId,
         module: pageContext?.origin.module,
       })
+    }
+    const latestAssistant = [...messages]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.status === 'completed')
+    const metaChips = (latestAssistant?.metadata as { followUpChips?: unknown } | undefined)?.followUpChips
+    if (Array.isArray(metaChips) && metaChips.length > 0) {
+      return metaChips.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).slice(0, 3)
+    }
+    if (activeProposal?.followUpChips && activeProposal.followUpChips.length > 0) {
+      return activeProposal.followUpChips.slice(0, 3)
     }
     return generateContextualFollowUps({
       messages,
@@ -753,15 +808,13 @@ export function BoluChatWorkspace({
       onConfirmGate2={(opId) => void confirmGate2Save(opId)}
       onCancelGate2={(opId) => void cancelGate2Save(opId)}
       onReturnToReview={(opId) => void returnGate1ToReview(opId)}
-      onDecideRecommendation={(opId, recommendationId, decision) =>
-        void decideGate1Recommendation(opId, recommendationId, decision)
+      pendingDecisionCount={
+        deferredDecisionOpId === activeProposal?.opId ? decisionItems.length : 0
       }
+      onReopenDecisions={() => setDeferredDecisionOpId(null)}
       onSearchClients={(_opId, term) => searchProposalClients(term)}
       onSelectClient={(opId, client) => selectProposalClient(client, opId)}
       onCreateClient={(opId, input) => createProposalClient(input, opId)}
-      onAnswerClarification={(opId, questionId, answer) =>
-        answerBoluClarification(opId, questionId, answer)
-      }
       onStopPending={handleStopNegotiation}
       onEditMessage={handleBeginEdit}
       onRegenerateMessage={handleRegenerate}
@@ -840,10 +893,41 @@ export function BoluChatWorkspace({
     </div>
   ) : null
 
+  const handleApplySuggestion = async (
+    item: DecisionCardItem,
+    value: { option?: DecisionCardOption; text?: string },
+  ) => {
+    const chosen = value.option?.label ?? value.text?.trim() ?? ''
+    if (!chosen || !activeProposal) return
+    setDismissedSuggestions((prev) => ({
+      ...prev,
+      [`${activeProposal.opId}:${item.id}`]: true,
+    }))
+    const editPrompt = item.field ? `Set ${item.field} to ${chosen}` : chosen
+    await handleSend(editPrompt)
+  }
+
+  const decisionCardNode =
+    decisionItems.length > 0 &&
+    deferredDecisionOpId !== activeProposal?.opId &&
+    !editingMessageId &&
+    activeProposal ? (
+      <DecisionCard
+        items={decisionItems}
+        disabled={isStreaming}
+        onAnswerClarification={(questionId, answer) =>
+          answerBoluClarification(activeProposal.opId, questionId, answer)
+        }
+        onApplySuggestion={handleApplySuggestion}
+        onLater={() => setDeferredDecisionOpId(activeProposal.opId)}
+      />
+    ) : null
+
   // The composer zone owns the single divider against the thread so the chips
   // and the prompt box read as one unit.
   const composerZoneNode = (
     <div className="ac-composer-zone shrink-0 border-t border-[var(--ac-line)] bg-[var(--ac-surface)]">
+      {decisionCardNode}
       {suggestionsNode}
       <BoluOfflineBanner />
       {composerNode}
@@ -863,9 +947,6 @@ export function BoluChatWorkspace({
       onSearchClients={(_opId, term) => searchProposalClients(term)}
       onSelectClient={(opId, client) => selectProposalClient(client, opId)}
       onCreateClient={(opId, input) => createProposalClient(input, opId)}
-      onAnswerClarification={(opId, questionId, answer) =>
-        answerBoluClarification(opId, questionId, answer)
-      }
     />
   )
 

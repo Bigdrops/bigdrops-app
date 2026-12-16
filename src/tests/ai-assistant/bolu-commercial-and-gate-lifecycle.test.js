@@ -235,18 +235,13 @@ test('The standardisation helper produces the wording a recommendation would off
   assert.equal(item.unit_price, 32000)
 })
 
-test('Suggestions are grounded and optional, and never block the proposal', () => {
+test('Fixed suggestion rules are removed and return empty by default', () => {
   const suggestions = buildCommercialSuggestions({
     items: [{ description: '1.5mm2 blue', quantity: 1, unit_price: 0 }],
     payment_terms: null,
     title: null,
   })
-  assert.ok(suggestions.some((entry) => /1\.5mm² blue/.test(entry)))
-  assert.ok(!suggestions.some((entry) => /single[- ]?core/i.test(entry)))
-  assert.ok(suggestions.some((entry) => /No amount was supplied/.test(entry)))
-  assert.ok(suggestions.some((entry) => /Payment terms/.test(entry)))
-  // A suggestion is prose for the user, not a change to the document.
-  assert.equal(typeof suggestions[0], 'string')
+  assert.deepEqual(suggestions, [])
 })
 
 test('The approved reference input produces a 192,000 subtotal with no invented lines', () => {
