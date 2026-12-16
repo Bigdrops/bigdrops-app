@@ -7,6 +7,13 @@ import {
   stopDocumentLongPress,
 } from '@/lib/native/documentLongPress'
 import type { PeekDocument, PeekLineItem } from './types'
+import {
+  createPressHoldController,
+  PEEK_HOLD_MS,
+  PEEK_MOVE_TOLERANCE,
+  type PressHoldController,
+} from './press-hold'
+import { triggerPeekHaptic } from './peek-haptics'
 
 /**
  * Hold-to-preview controller for the production document peek sheet.
@@ -25,8 +32,7 @@ import type { PeekDocument, PeekLineItem } from './types'
  * does not carry line items, so the first open fetches them.
  */
 
-export const PEEK_HOLD_MS = 500
-export const PEEK_MOVE_TOLERANCE = 10
+export { PEEK_HOLD_MS, PEEK_MOVE_TOLERANCE }
 
 /**
  * A soft keyboard shrinks the visual viewport by about a third of the screen.
@@ -45,18 +51,6 @@ function isInteractivePoint(x: number, y: number) {
   return element instanceof Element && element.closest('button, a, [role="button"]') !== null
 }
 
-/** A single short pulse on native hardware; a silent no-op on web. */
-async function peekHaptic() {
-  try {
-    const { Capacitor } = await import('@capacitor/core')
-    if (!Capacitor.isNativePlatform()) return
-    const { Haptics, ImpactStyle } = await import('@capacitor/haptics')
-    await Haptics.impact({ style: ImpactStyle.Light })
-  } catch {
-    // Haptics are a flourish, never a requirement for the peek.
-  }
-}
-
 export function useDocumentPeek(loadItems: (document: PeekDocument) => Promise<PeekLineItem[]>) {
   const [peekDocument, setPeekDocument] = React.useState<PeekDocument | null>(null)
   const [items, setItems] = React.useState<PeekLineItem[]>([])
@@ -70,22 +64,25 @@ export function useDocumentPeek(loadItems: (document: PeekDocument) => Promise<P
   const cache = React.useRef(new Map<string, PeekLineItem[]>())
   // The native event carries only an id, so every bound row registers itself.
   const documents = React.useRef(new Map<string, PeekDocument>())
-  const nativeTrigger = React.useRef(false)
-  const timer = React.useRef<number | null>(null)
-  const origin = React.useRef<{ x: number; y: number } | null>(null)
-  // A hold still fires a click on release; that click must not navigate. The
-  // flag has no timer: it lives until the next press or click consumes it, so
-  // a hold longer than the old 800 ms window cannot slip a click through.
-  const suppressClick = React.useRef(false)
+  const holdDocument = React.useRef<PeekDocument | null>(null)
+  const openRef = React.useRef<(document: PeekDocument) => void>(() => {})
+  const lastOpen = React.useRef<{ id: string; at: number } | null>(null)
   const requestId = React.useRef(0)
 
-  const cancel = React.useCallback(() => {
-    if (timer.current !== null) {
-      window.clearTimeout(timer.current)
-      timer.current = null
-    }
-    origin.current = null
-  }, [])
+  const controllerRef = React.useRef<PressHoldController | null>(null)
+  if (!controllerRef.current) {
+    controllerRef.current = createPressHoldController({
+      holdMs: PEEK_HOLD_MS,
+      tolerance: PEEK_MOVE_TOLERANCE,
+      onHold: () => {
+        const document = holdDocument.current
+        if (document) openRef.current(document)
+      },
+    })
+  }
+  const controller = controllerRef.current
+
+  const cancel = React.useCallback(() => controller.cancel(), [controller])
 
   const dismiss = React.useCallback(() => {
     cancel()
@@ -98,12 +95,19 @@ export function useDocumentPeek(loadItems: (document: PeekDocument) => Promise<P
   React.useEffect(() => cancel, [cancel])
 
   const open = React.useCallback((document: PeekDocument) => {
-    // Armed until the release click, or until the next press clears it in
-    // onPointerDown when no click arrives.
-    suppressClick.current = true
+    // Armed until the release click, or until the next press clears it.
+    controller.markSuppressClick()
 
+    // The native event and the pointer/touch hold can both fire around 500 ms
+    // for one gesture. Open once for the same document within a short window.
+    const now = Date.now()
+    const last = lastOpen.current
+    if (last && last.id === document.id && now - last.at < 800) return
+    lastOpen.current = { id: document.id, at: now }
+
+    // Open the sheet first. Haptics run afterwards and never block this state.
     setPeekDocument(document)
-    void peekHaptic()
+    void triggerPeekHaptic()
 
     const cached = cache.current.get(document.id)
     if (cached) {
@@ -126,7 +130,9 @@ export function useDocumentPeek(loadItems: (document: PeekDocument) => Promise<P
         if (id !== requestId.current) return
         setItemsState('error')
       })
-  }, [])
+  }, [controller])
+
+  openRef.current = open
 
   // Native trigger. The plugin is attached only while a list is on screen and
   // is detached again on unmount. When it attaches, the pointer timer stands
@@ -154,14 +160,12 @@ export function useDocumentPeek(loadItems: (document: PeekDocument) => Promise<P
       }
 
       started = await startDocumentLongPress()
-      nativeTrigger.current = started
     }
 
     void setup()
 
     return () => {
       cancelled = true
-      nativeTrigger.current = false
       void handle?.remove()
       if (started) void stopDocumentLongPress()
     }
@@ -220,45 +224,63 @@ export function useDocumentPeek(loadItems: (document: PeekDocument) => Promise<P
       // fetch them again.
       if (items) cache.current.set(document.id, items)
 
+      const begin = (x: number, y: number) => {
+        // Keep the JS hold alive even when the native LongPress plugin is
+        // attached. If the native bridge fails on a device, this path still
+        // opens the preview sheet.
+        holdDocument.current = document
+        controller.start(x, y)
+      }
+
       return {
         onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
-          // A new press ends the previous suppression: either its click already
-          // arrived and was eaten, or no click came and this tap is genuine.
-          suppressClick.current = false
-
-          // The native plugin owns the gesture on Android.
-          if (nativeTrigger.current) return
           if (event.pointerType === 'mouse' && event.button !== 0) return
-          cancel()
-          origin.current = { x: event.clientX, y: event.clientY }
-          timer.current = window.setTimeout(() => {
-            timer.current = null
-            origin.current = null
-            open(document)
-          }, PEEK_HOLD_MS)
+          begin(event.clientX, event.clientY)
         },
         onPointerMove: (event: React.PointerEvent<HTMLElement>) => {
-          if (!origin.current) return
-          const dx = event.clientX - origin.current.x
-          const dy = event.clientY - origin.current.y
-          if (Math.hypot(dx, dy) > PEEK_MOVE_TOLERANCE) cancel()
+          controller.move(event.clientX, event.clientY)
         },
-        onPointerUp: cancel,
+        onPointerUp: () => {
+          controller.end()
+        },
         onPointerCancel: cancel,
         onPointerLeave: cancel,
+        onTouchStart: (event: React.TouchEvent<HTMLElement>) => {
+          if (event.touches.length !== 1) return
+          const touch = event.touches[0]
+          begin(touch.clientX, touch.clientY)
+        },
+        onTouchMove: (event: React.TouchEvent<HTMLElement>) => {
+          const touch = event.touches[0]
+          if (!touch) return
+          controller.move(touch.clientX, touch.clientY)
+        },
+        onTouchEnd: (event: React.TouchEvent<HTMLElement>) => {
+          const held = controller.end()
+          if (!held) return
+          // Suppress the synthetic click Android WebView fires on release.
+          event.preventDefault()
+          event.stopPropagation()
+        },
+        onTouchCancel: cancel,
         onClickCapture: (event: React.MouseEvent<HTMLElement>) => {
-          if (!suppressClick.current) return
-          suppressClick.current = false
+          if (!controller.consumeClick()) return
           event.preventDefault()
           event.stopPropagation()
         },
         onContextMenu: (event: React.MouseEvent<HTMLElement>) => {
           // Android fires a context menu after a long hold; the peek owns it.
           event.preventDefault()
+          event.stopPropagation()
         },
+        style: {
+          WebkitUserSelect: 'none',
+          userSelect: 'none',
+          WebkitTouchCallout: 'none',
+        } as React.CSSProperties,
       }
     },
-    [cancel, open],
+    [cancel, controller],
   )
 
   return { document: peekDocument, items, itemsState, open, dismiss, bind }
