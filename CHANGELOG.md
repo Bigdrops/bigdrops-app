@@ -32,6 +32,18 @@
 <!-- id: rel_ebf00148 -->
 - Bolu AI: when it suggests clearer wording for an invoice or quotation line, it shows the original wording, the suggested wording and the reason, and changes the line only if you accept that suggestion
 
+<!-- id: rel_afc7e0f6 -->
+- Bolu AI: no longer reports a false price mismatch or repeats a permission question when preparing a document
+
+<!-- id: rel_6513c6b4 -->
+- Bolu AI: follow-up questions and model suggestions now appear in one focused Decision Card above the message box
+
+<!-- id: rel_dc896c68 -->
+- Bolu AI: replies no longer show long dashes in plans and error messages
+
+<!-- id: rel_658eb117 -->
+- Bolu AI: expired sessions refresh automatically, and a failed sign-in no longer resends a chat request
+
 <!-- archive-boundary -->
 
 ## [1.0.31] - 2026-11-20

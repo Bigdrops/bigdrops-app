@@ -1,8 +1,8 @@
 import type { BoluProviderMessage } from './bolu-provider'
 import { createSseParserState, feedSseChunk, flushSseBuffer } from './protocol'
-import { supabase } from '@/supabase'
 import type { CandidateAlternative } from './routing/bolu-alternative-discovery'
 import { ModelUnavailableError } from './bolu-transport-errors'
+import { getBoluAccessToken, refreshBoluSessionOnce } from './bolu-session-refresh'
 
 export interface BoluTimingMetrics {
   completedAt: string
@@ -32,28 +32,49 @@ export async function sendBoluProviderRequest(params: {
   metrics?: BoluTimingMetrics
 }> {
   const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  const { data, error } = await supabase.auth.getSession()
-  const accessToken = data.session?.access_token
-  if (error || !accessToken) throw new Error('Sign in to use Bolu.')
-
   const apiBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
-  const response = await fetch(`${apiBase}/api/bolu-chat`, {
+  const url = `${apiBase}/api/bolu-chat`
+
+  // The body is built once. A 401 retry reuses it, so the same turn and its
+  // single user message are sent again instead of a new one being appended.
+  // A network drop is never auto-retried: the backend has no turnId dedup,
+  // so a replay could duplicate a document mutation. The manual Retry button
+  // handles that case in the UI.
+  const body = JSON.stringify({
+    messages: params.messages,
+    contextFacts: params.contextFacts ?? '',
+    connectionId: params.connectionId ?? undefined,
+    modelId: params.modelId ?? undefined,
+    tenantId: params.tenantId ?? undefined,
+    conversationId: params.conversationId ?? undefined,
+  })
+  const buildInit = (accessToken: string): RequestInit => ({
     method: 'POST',
     credentials: 'include',
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({
-      messages: params.messages,
-      contextFacts: params.contextFacts ?? '',
-      connectionId: params.connectionId ?? undefined,
-      modelId: params.modelId ?? undefined,
-      tenantId: params.tenantId ?? undefined,
-      conversationId: params.conversationId ?? undefined,
-    }),
+    body,
     signal: params.signal,
   })
+
+  // Token is read at call time. getSession() refreshes an expired session.
+  const accessToken = await getBoluAccessToken()
+  if (!accessToken) throw new Error('Sign in to use Bolu.')
+
+  let response = await fetch(url, buildInit(accessToken))
+
+  if (response.status === 401) {
+    const refreshedToken = await refreshBoluSessionOnce()
+    if (refreshedToken) {
+      response = await fetch(url, buildInit(refreshedToken))
+      console.warn(`[Bolu] retry reason=401 result=${response.ok ? 'succeeded' : 'failed'}`)
+    }
+    // A null token means the refresh failed. Fall through to the existing
+    // non-ok error below rather than resend the expired token.
+  }
+
   if (!response.ok) {
     const result = (await response.json().catch(() => null)) as {
       error?: string

@@ -1,7 +1,7 @@
-import { supabase } from '@/supabase'
 import { safeParseApiResponse } from '@/lib/ai-assistant/safe-api-response'
 import type { ProviderAuthScheme, ProviderProtocol } from '@/lib/ai-assistant/provider-catalog'
 import { isNativePlatform } from '@/lib/native/capacitor'
+import { getBoluAccessToken, refreshBoluSessionOnce } from '@/lib/ai-assistant/bolu-session-refresh'
 
 const DEFAULT_NATIVE_API_URL = 'https://bourxe-api.cloudzyro.app'
 
@@ -302,17 +302,43 @@ export async function fetchWithRetry(
 }
 
 async function authHeaders(): Promise<Record<string, string>> {
-  const { data, error } = await supabase.auth.getSession()
-  const token = data.session?.access_token
-  if (error || !token) {
+  const token = await getBoluAccessToken()
+  if (!token) {
     throw new Error('Please sign in to manage Bolu provider infrastructure.')
   }
   return { Authorization: `Bearer ${token}` }
 }
 
+/**
+ * 401 response: share one refresh with other Bolu callers and retry once.
+ * A failed refresh returns null, so no doomed request is sent with the old token.
+ */
+async function fetchWithAuthRetry(
+  url: string,
+  init: RequestInit,
+  options: FetchRetryOptions,
+): Promise<Response> {
+  let res = await fetchWithRetry(url, init, options)
+  if (res.status === 401) {
+    const refreshedToken = await refreshBoluSessionOnce()
+    if (refreshedToken) {
+      res = await fetchWithRetry(
+        url,
+        {
+          ...init,
+          headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${refreshedToken}` },
+        },
+        options,
+      )
+      console.warn(`[Bolu] provider-config retry reason=401 result=${res.ok ? 'succeeded' : 'failed'}`)
+    }
+  }
+  return res
+}
+
 async function post<T>(action: string, payload: Record<string, unknown>): Promise<T> {
   const headers = await authHeaders()
-  const res = await fetchWithRetry(
+  const res = await fetchWithAuthRetry(
     getEndpointUrl('/api/bolu-provider-config'),
     {
       method: 'POST',
@@ -336,7 +362,7 @@ async function post<T>(action: string, payload: Record<string, unknown>): Promis
 export const boluProviderApi = {
   async getStatus(): Promise<ProviderStatusResponse> {
     const headers = await authHeaders()
-    const res = await fetchWithRetry(
+    const res = await fetchWithAuthRetry(
       getEndpointUrl('/api/bolu-provider-config'),
       {
         credentials: 'include',
