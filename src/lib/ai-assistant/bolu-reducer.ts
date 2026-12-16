@@ -5,7 +5,7 @@
 import { getBoluSuggestions, getBoluWelcome, type BoluPageContext } from './bolu-context'
 import { getAvailableBoluCapabilities } from './bolu-capabilities'
 import { readBoluContextFacts, type BoluRecord } from './bolu-data'
-import { approveBoluProposal, type BoluProposal } from './bolu-operations'
+import { approveBoluProposal, summarizeProposalDraftItems, type BoluProposal } from './bolu-operations'
 import { recordGate2Confirmation } from './bolu-proposal-integrity'
 import type { BoluOperationExecutionResult } from './bolu-document-service'
 
@@ -62,6 +62,7 @@ export type BoluRuntimeAction =
   | { type: 'SET_PROPOSAL'; proposal: BoluProposal }
   | { type: 'GATE1_APPROVE'; opId?: string }
   | { type: 'GATE1_REJECT'; opId?: string }
+  | { type: 'TAP_CONSENT_REMINDER'; userText: string }
   | { type: 'GATE2_START_SAVE'; opId?: string }
   | { type: 'GATE2_SAVE_SUCCESS'; result: BoluOperationExecutionResult; operationType?: BoluProposal['operationType'] }
   | { type: 'GATE2_SAVE_FAILURE'; error: string }
@@ -187,6 +188,12 @@ export function boluConversationReducer(state: BoluRuntimeState, action: BoluRun
       }
     case 'GATE1_APPROVE': {
       if (!state.activeProposal) return state
+      if (!summarizeProposalDraftItems(state.activeProposal).isGate1Ready) {
+        return {
+          ...state,
+          error: 'Complete missing item prices or pending questions before approving.',
+        }
+      }
       // Applies only the exact wording the user accepted; pending and kept
       // recommendations leave the supplied line untouched.
       const approved: BoluProposal = approveBoluProposal(state.activeProposal)
@@ -210,6 +217,24 @@ export function boluConversationReducer(state: BoluRuntimeState, action: BoluRun
         messages: [
           ...state.messages,
           createBoluMessage('user', 'Rejected proposal. No changes were applied.'),
+          createBoluMessage(
+            'assistant',
+            'Changes rejected. What would you like me to change—client, line items, prices, dates, or notes?',
+          ),
+        ],
+      }
+    }
+    case 'TAP_CONSENT_REMINDER': {
+      return {
+        ...state,
+        error: null,
+        messages: [
+          ...state.messages,
+          createBoluMessage('user', action.userText),
+          createBoluMessage(
+            'assistant',
+            'Please tap Approve Changes (Gate 1) on the proposal card to confirm.',
+          ),
         ],
       }
     }

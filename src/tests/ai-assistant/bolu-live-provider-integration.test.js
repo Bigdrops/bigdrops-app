@@ -223,7 +223,7 @@ test('Malformed JSON syntax in provider output is handled safely', async () => {
   assert.equal(state.status, 'idle')
   assert.equal(state.activeProposal, null)
   const lastMsg = state.messages[state.messages.length - 1].content
-  assert.match(lastMsg, /payload was malformed/)
+  assert.match(lastMsg, /I could not prepare that document\. Please try again\./)
 })
 
 test('Provider authentication failure (401/403) reports error without exposing keys or mutating state', async () => {

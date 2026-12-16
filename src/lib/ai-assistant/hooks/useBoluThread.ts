@@ -21,8 +21,10 @@ import { EntityContext } from '@/lib/tenant/entityContext'
 import { type TenantClient } from '@/lib/tenantClient'
 import { isGenericTitle, deriveConversationTitle } from '../bolu-titles'
 import {
+  applyProposalFieldPatch,
   decideBoluCommercialRecommendation,
   isProposalStale,
+  summarizeProposalDraftItems,
   withClarificationAnswer,
   withClientResolution,
   withProposalClient,
@@ -132,6 +134,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
   const [streamingContent, setStreamingContent] = useState<string>('')
   const [activeProposal, setActiveProposal] = useState<BoluProposal | null>(null)
   const [activeProposalMessageId, setActiveProposalMessageId] = useState<string | null>(null)
+  const [gate1HighlightOpId, setGate1HighlightOpId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const streamingBufferRef = useRef<string>('')
@@ -460,17 +463,31 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         setPendingUserMessage(null)
         optionsOverride?.onAccepted?.()
 
-        // A short affirmative reply ("yes", "go ahead", "I've given my consent")
-        // to a proposal waiting at Gate 1 acts on that pending proposal through
-        // the existing Gate 1 approval, the same path as the Approve button. It
-        // never asks the model to confirm again, and Gate 2 stays explicit.
+        // Gate 1 and Gate 2 are tap-only: typed "yes" / "go ahead" never auto-approves.
+        // When a proposal is awaiting Gate 1, highlight the card button and remind the user to tap it.
         if (
           activeProposal &&
-          activeProposal.status === 'pending_approval' &&
+          (activeProposal.status === 'pending_approval' || activeProposal.status === 'approved_pending_save') &&
           isBoluProposalConsent(clean)
         ) {
-          const approved = await approveGate1Ref.current(activeProposal.opId)
-          return { ok: approved, userMessagePersisted: true }
+          setGate1HighlightOpId(activeProposal.opId)
+          const reminderText =
+            activeProposal.status === 'approved_pending_save'
+              ? 'Please tap Confirm & Save Document (Gate 2) on the proposal card to save.'
+              : 'Please tap Approve Changes (Gate 1) on the proposal card to confirm.'
+          const nowIso = new Date().toISOString()
+          const reminderMsg: ProductionBoluMessage = {
+            id: `tap-reminder-${Date.now()}`,
+            conversationId: targetConversationId,
+            tenantId: resolvedTenantId ?? '',
+            role: 'assistant',
+            content: reminderText,
+            status: 'completed',
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          }
+          setMessages((prev) => [...prev, reminderMsg])
+          return { ok: true, userMessagePersisted: true }
         }
 
         // First message in thread: update title if currently generic
@@ -686,6 +703,12 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         feedback.info('This proposal is no longer awaiting review.')
         return false
       }
+      if (!summarizeProposalDraftItems(effectiveProposal).isGate1Ready) {
+        const msg = 'Complete missing item prices or pending questions before approving.'
+        setError(msg)
+        feedback.warning('Draft incomplete', { description: msg })
+        return false
+      }
       if (!effectiveMsgId) {
         const msg = 'This proposal has no durable message record. Ask Bolu to prepare it again.'
         setError(msg)
@@ -791,15 +814,25 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
         setActiveProposal(null)
         setActiveProposalMessageId(null)
         if (effectiveMsgId) clearApprovalTokens(effectiveMsgId)
-        setMessages((prev) =>
-          prev.map((m) =>
+        setMessages((prev) => [
+          ...prev.map((m) =>
             (effectiveMsgId ? m.id === effectiveMsgId : m.proposal?.opId === effectiveProposal.opId)
               ? { ...m, proposal: updatedProposal }
               : m,
           ),
-        )
+          {
+            id: `reject-followup-${Date.now()}`,
+            conversationId: conversationId ?? '',
+            tenantId: resolvedTenantId ?? '',
+            role: 'assistant',
+            content: 'Changes rejected. What would you like me to change—client, line items, prices, dates, or notes?',
+            status: 'completed',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        ])
         setClerkState('idle')
-        feedback.info('Changes rejected', { description: 'The proposal has been declined.' })
+        feedback.info('Changes rejected', { description: 'Tell Bolu what you would like to change.' })
         return true
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Failed to reject proposal.'
@@ -1412,6 +1445,19 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
     [findPendingProposal, selectProposalClient, resolveProposalClientTerm, updatePendingProposal],
   )
 
+  const applyDecisionCardPatch = useCallback(
+    async (
+      opId: string | undefined,
+      patch: { field?: string; itemId?: string; value: string },
+    ): Promise<boolean> => {
+      const updated = await updatePendingProposal(opId, (current) =>
+        applyProposalFieldPatch(current, patch),
+      )
+      return updated !== null
+    },
+    [updatePendingProposal],
+  )
+
   const activeClarification = useMemo(
     () =>
       activeProposal?.operationType === 'create-document'
@@ -1447,6 +1493,8 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
     resolveProposalClientTerm,
     createProposalClient,
     answerBoluClarification,
+    applyDecisionCardPatch,
+    gate1HighlightOpId,
     activeClarification,
     clearError,
     refreshThread: fetchMessages,

@@ -39,30 +39,98 @@ export function formatResponseTiming(metadata?: Record<string, unknown> | null):
   }
 }
 
+function stripOperationFences(text: string): string {
+  const operationMarker = /bolu_operation|operationType/i
+  const keyMarker = /"bolu_operation"|"operationType"/
+
+  // Closed fences: drop only operation payloads; keep legitimate code fences.
+  let cleaned = text.replace(/```([^\n`]*)\n?([\s\S]*?)```/g, (block: string, info: string, content: string) => {
+    if (operationMarker.test(info) || keyMarker.test(content)) return ''
+    return block
+  })
+
+  // Unclosed fence: fail closed when the remainder looks like an operation
+  // payload, so raw operation fragments never render as fallback content.
+  const unclosedAt = cleaned.indexOf('```')
+  if (unclosedAt !== -1) {
+    const remainder = cleaned.slice(unclosedAt)
+    if (operationMarker.test(remainder) || /```[^\n]*\n?\s*\{/.test(remainder)) {
+      cleaned = cleaned.slice(0, unclosedAt)
+    }
+  }
+  return cleaned
+}
+
+function stripRawOperationObjects(text: string): string {
+  const operationKey = /"bolu_operation"|"operationType"/
+  let result = ''
+  let cursor = 0
+  while (cursor < text.length) {
+    const brace = text.indexOf('{', cursor)
+    if (brace === -1) {
+      result += text.slice(cursor)
+      break
+    }
+    let depth = 0
+    let inString = false
+    let escaped = false
+    let end = -1
+    for (let index = brace; index < text.length; index++) {
+      const char = text[index]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (char === '\\') escaped = true
+        else if (char === '"') inString = false
+        continue
+      }
+      if (char === '"') {
+        inString = true
+        continue
+      }
+      if (char === '{') depth++
+      else if (char === '}') {
+        depth--
+        if (depth === 0) {
+          end = index + 1
+          break
+        }
+      }
+    }
+    const candidate = end !== -1 ? text.slice(brace, end) : text.slice(brace)
+    const head = candidate.slice(0, 4000)
+    if (!operationKey.test(head)) {
+      result += text.slice(cursor, brace + 1)
+      cursor = brace + 1
+      continue
+    }
+    // Drop the operation object. An unparseable/unclosed object drops to the
+    // end of the text (fail closed) instead of leaking raw fragments.
+    result += text.slice(cursor, brace)
+    if (end === -1) {
+      cursor = text.length
+      break
+    }
+    cursor = end
+  }
+  return result
+}
+
 /**
  * Strips raw bolu_operation JSON blocks and removes em-dashes from user-facing assistant prose.
  * The structured ProposalCardView renders the operation visually; raw JSON envelopes
- * must never leak into the chat bubbles.
+ * must never leak into the chat bubbles. Safe explanatory prose that only mentions
+ * bolu_operation or operationType is preserved.
  */
 export function cleanAssistantProse(text: string): string {
   if (!text) return ''
 
-  // 1. Strip any markdown code blocks containing bolu_operation (```json ... ``` or ``` ... ```)
-  let cleaned = text.replace(/```(?:json)?(?::bolu_operation)?[\s\S]*?"bolu_operation"[\s\S]*?```/gi, '')
+  let cleaned = stripOperationFences(text)
+  cleaned = stripRawOperationObjects(cleaned)
 
-  // 2. Also strip any remaining ```json:bolu_operation ... ``` blocks
-  cleaned = cleaned.replace(/```json:bolu_operation[\s\S]*?```/gi, '')
-
-  // 3. Strip any generic operation block envelope: ```json\s*\{\s*"operationType"[\s\S]*?```
-  cleaned = cleaned.replace(/```(?:json)?\s*\{[\s\S]*?"operationType"[\s\S]*?```/gi, '')
-
-  // 4. Strip any raw top-level JSON operation envelope if printed without markdown fences
-  cleaned = cleaned.replace(/\{\s*"bolu_operation"[\s\S]*?\n\}/gi, '')
-
-  // 5. Replace any em-dashes (—) or en-dashes with standard hyphen or clean punctuation
+  // Replace any em-dashes (—) or en-dashes with standard hyphen or clean punctuation
   cleaned = cleaned.replace(/—/g, ' - ').replace(/–/g, '-')
 
-  // 6. Clean up multiple blank lines and trim
+  // Clean up multiple blank lines and trim
   return cleaned.replace(/\n{3,}/g, '\n\n').trim()
 }
 
@@ -269,7 +337,9 @@ export function AssistantThread({
                     <div className="flex items-start gap-2.5 min-w-0 flex-1">
                       <AlertCircle className="size-4 shrink-0 text-rose-500 mt-0.5" aria-hidden="true" />
                       <div className="flex-1 min-w-0">
-                        <p className="font-semibold text-rose-700 dark:text-rose-300">Request Failed</p>
+                        <p className="font-semibold text-rose-700 dark:text-rose-300">
+                          {message.metadata?.responseIncomplete ? 'Response incomplete' : 'Request Failed'}
+                        </p>
                         <p className="mt-0.5 text-[11px] leading-relaxed break-words">{message.content || 'Inference request could not be completed.'}</p>
                       </div>
                     </div>
@@ -313,7 +383,7 @@ export function AssistantThread({
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       <AlertCircle className="size-4 shrink-0 text-rose-500" aria-hidden="true" />
                       <div className="min-w-0 flex-1">
-                        <p className="font-semibold text-rose-700 dark:text-rose-300 text-[11px]">Generation Interrupted</p>
+                        <p className="font-semibold text-rose-700 dark:text-rose-300 text-[11px]">Response incomplete</p>
                         <p className="text-[10px] text-rose-600/90 dark:text-rose-400/90 truncate">
                           {errorReason}
                         </p>
@@ -325,7 +395,7 @@ export function AssistantThread({
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-medium text-[11px] transition shrink-0 active:scale-95 disabled:opacity-50"
                         onClick={() => onRegenerateMessage(message)}
                         disabled={busy}
-                        aria-label="Retry interrupted request"
+                        aria-label="Retry incomplete response"
                       >
                         <RefreshCw className="size-3" aria-hidden="true" />
                         <span>Retry</span>

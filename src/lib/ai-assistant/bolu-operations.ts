@@ -113,6 +113,8 @@ export interface BoluInvoiceItemInput {
   condition?: string | null
   /** `null` clears the existing item photo; adding/replacing photos is not available through the assistant yet. */
   image_url?: string | null
+  /** Explicit per-item pricing state so unpriced items are preserved without wiping priced rows. */
+  pricingStatus?: 'priced' | 'missing_price'
 }
 
 /**
@@ -639,8 +641,10 @@ export function validateInvoiceItems(items: unknown): {
       errors.push(`Item #${i + 1} must have a positive quantity (> 0).`)
     }
 
-    const unitPrice = Number(item.unit_price)
-    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+    const rawUnitPrice = item.unit_price
+    const isMissingUnitPrice = rawUnitPrice === null || rawUnitPrice === undefined || rawUnitPrice === ''
+    const unitPrice = isMissingUnitPrice ? 0 : Number(rawUnitPrice)
+    if (!isMissingUnitPrice && (!Number.isFinite(unitPrice) || unitPrice < 0)) {
       errors.push(`Item #${i + 1} must have a valid non-negative unit price.`)
     }
 
@@ -651,6 +655,10 @@ export function validateInvoiceItems(items: unknown): {
     }
 
     if (description && Number.isFinite(quantity) && quantity > 0 && Number.isFinite(unitPrice) && unitPrice >= 0) {
+      const pricingStatus: 'priced' | 'missing_price' =
+        isMissingUnitPrice || (unitPrice === 0 && item.pricingStatus !== 'priced')
+          ? 'missing_price'
+          : 'priced'
       const optionalNumber = (value: unknown): number | null | undefined =>
         // Tri-state: undefined = key absent (caller keeps the existing value);
         // null = explicit clear request; number = explicit value.
@@ -682,6 +690,7 @@ export function validateInvoiceItems(items: unknown): {
         part_number: optionalString(item.part_number ?? item.partNo),
         condition: optionalString(item.condition),
         image_url: item.image_url === null ? null : undefined,
+        pricingStatus,
       })
     }
   }
@@ -1898,6 +1907,39 @@ export function buildInvoiceCreateProposal(
 }
 
 /**
+ * Deterministically normalizes `issue_date` for new document proposals:
+ * if missing or carrying a stale prior calendar year (< currentYear) without
+ * an explicit historical date request in `userText`, returns today's YYYY-MM-DD.
+ */
+export function normalizeIssueDate(
+  issueDate: string | null | undefined,
+  userText?: string | null,
+  now: Date = new Date(),
+): string {
+  const today = now.toISOString().slice(0, 10)
+  const currentYear = now.getUTCFullYear()
+  const raw = typeof issueDate === 'string' ? issueDate.trim() : ''
+  if (!raw) return today
+
+  const yearMatch = raw.match(/^(\d{4})-\d{2}-\d{2}$/)
+  if (!yearMatch) return today
+  const year = Number(yearMatch[1])
+  if (!Number.isFinite(year)) return today
+
+  if (year < currentYear) {
+    const text = String(userText ?? '')
+    const explicitPastYear = Array.from(text.matchAll(/\b(19\d{2}|20\d{2})\b/g)).some(
+      (m) => Number(m[1]) < currentYear,
+    )
+    const explicitRelativePast = /\b(?:last\s+year|backdated|prior\s+year)\b/i.test(text)
+    if (!explicitPastYear && !explicitRelativePast) {
+      return today
+    }
+  }
+  return raw
+}
+
+/**
  * Creates a document creation proposal for a model-supplied family.
  */
 export function buildDocumentCreateProposal(
@@ -2174,6 +2216,202 @@ export function withoutClarification(
   proposal: BoluDocumentCreateProposal,
 ): BoluDocumentCreateProposal {
   return ensureProposalIntegrity({ ...proposal, clarification: undefined })
+}
+
+export interface ProposalDraftSummary {
+  pricedItems: BoluInvoiceItemInput[]
+  missingPriceItems: BoluInvoiceItemInput[]
+  hasMissingPrices: boolean
+  hasBlockingClarification: boolean
+  isGate1Ready: boolean
+}
+
+function resolveItemPricingStatus(item: BoluInvoiceItemInput): 'priced' | 'missing_price' {
+  if (item.pricingStatus === 'priced' || item.pricingStatus === 'missing_price') {
+    return item.pricingStatus
+  }
+  return Number.isFinite(item.unit_price) && item.unit_price > 0 ? 'priced' : 'missing_price'
+}
+
+/**
+ * Single source of truth for Gate 1 readiness across chat, DecisionCard, and preview.
+ */
+export function summarizeProposalDraftItems(proposal: BoluProposal | null | undefined): ProposalDraftSummary {
+  if (!proposal) {
+    return {
+      pricedItems: [],
+      missingPriceItems: [],
+      hasMissingPrices: false,
+      hasBlockingClarification: false,
+      isGate1Ready: false,
+    }
+  }
+  const hasBlockingClarification = Boolean(
+    proposal.operationType === 'create-document' &&
+    proposal.clarification &&
+    proposal.clarification.questions.length > 0,
+  )
+  if (proposal.operationType !== 'create-document') {
+    return {
+      pricedItems: [],
+      missingPriceItems: [],
+      hasMissingPrices: false,
+      hasBlockingClarification: false,
+      isGate1Ready: true,
+    }
+  }
+  const items = proposal.payload.items ?? []
+  const pricedItems: BoluInvoiceItemInput[] = []
+  const missingPriceItems: BoluInvoiceItemInput[] = []
+  for (const item of items) {
+    if (resolveItemPricingStatus(item) === 'missing_price') {
+      missingPriceItems.push(item)
+    } else {
+      pricedItems.push(item)
+    }
+  }
+  const hasMissingPrices = missingPriceItems.length > 0
+  return {
+    pricedItems,
+    missingPriceItems,
+    hasMissingPrices,
+    hasBlockingClarification,
+    isGate1Ready: pricedItems.length > 0 && !hasMissingPrices && !hasBlockingClarification,
+  }
+}
+
+/**
+ * Deterministically narrates a DraftProposal for chat so prose never contradicts
+ * Document Preview or Gate 1 readiness.
+ */
+export function formatDeterministicDraftSummary(proposal: BoluDocumentCreateProposal): string {
+  const familyLabel = proposal.documentFamily === 'quotation' ? 'Quotation' : 'Invoice'
+  const clientLabel = proposal.payload.client_name?.trim() || 'Client not yet resolved'
+  const { pricedItems, missingPriceItems, isGate1Ready } = summarizeProposalDraftItems(proposal)
+  const totalCount = pricedItems.length + missingPriceItems.length
+
+  if (totalCount === 0) {
+    return `${familyLabel} draft for ${clientLabel}: 0 items. Add item descriptions and unit prices before approving.`
+  }
+
+  const lines: string[] = [
+    `${familyLabel} draft for ${clientLabel} (${totalCount} ${totalCount === 1 ? 'item' : 'items'}):`,
+  ]
+  for (const item of pricedItems) {
+    lines.push(`- ${item.description} (${item.quantity} × ₦${Number(item.unit_price).toLocaleString('en-NG')})`)
+  }
+  for (const item of missingPriceItems) {
+    lines.push(`- ${item.description} (${item.quantity} × missing unit price)`)
+  }
+  if (missingPriceItems.length > 0) {
+    lines.push('Provide the missing unit price(s) before approving.')
+  } else if (!isGate1Ready) {
+    lines.push('Resolve the pending question below before approving.')
+  } else {
+    lines.push('Review the preview and tap Approve Changes (Gate 1) when ready.')
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Patches a pending create-document proposal directly from a DecisionCard option
+ * or "Something else..." input, recomputing totals and readiness deterministically.
+ */
+export function applyProposalFieldPatch(
+  proposal: BoluDocumentCreateProposal,
+  patch: { field?: string; itemId?: string; value: string },
+): BoluDocumentCreateProposal {
+  const rawValue = patch.value.trim()
+  if (!rawValue) return proposal
+
+  const field = (patch.field ?? '').trim()
+  const lowerField = field.toLowerCase()
+  const nextPayload: BoluInvoiceCreatePayload = {
+    ...proposal.payload,
+    items: (proposal.payload.items ?? []).map((item) => ({ ...item })),
+  }
+
+  const parseNumeric = (text: string): number | null => {
+    const cleaned = text.replace(/[₦,#%\s]/g, '').replace(/,/g, '')
+    const match = cleaned.match(/^(\d+(?:\.\d+)?)(k|m)?$/i)
+    if (!match) return null
+    const base = Number(match[1])
+    if (!Number.isFinite(base)) return null
+    const suffix = (match[2] ?? '').toLowerCase()
+    return suffix === 'k' ? base * 1_000 : suffix === 'm' ? base * 1_000_000 : base
+  }
+
+  if (lowerField === 'title' || lowerField === 'po_number' || lowerField === 'notes' || lowerField === 'terms' || lowerField === 'payment_terms' || lowerField === 'due_date' || lowerField === 'issue_date' || lowerField === 'work_duration' || lowerField === 'client_name') {
+    ;(nextPayload as unknown as Record<string, unknown>)[lowerField] = rawValue
+  } else if (lowerField === 'global_vat_percent' || lowerField === 'vat') {
+    const num = /^(none|no|exempt|0)$/i.test(rawValue) ? 0 : parseNumeric(rawValue)
+    if (num !== null && num >= 0 && num <= 100) nextPayload.global_vat_percent = num
+  } else if (lowerField === 'discount') {
+    const num = parseNumeric(rawValue)
+    if (num !== null && num >= 0) {
+      nextPayload.discount = num
+      if (rawValue.includes('%')) nextPayload.discount_type = 'percent'
+    }
+  } else if (lowerField === 'workmanship' || lowerField === 'transportation' || lowerField === 'shipping') {
+    const num = parseNumeric(rawValue)
+    if (num !== null && num >= 0) nextPayload[lowerField] = num
+  } else if (lowerField === 'unitprice' || lowerField === 'unit_price' || lowerField === 'price') {
+    const num = parseNumeric(rawValue)
+    if (num !== null && num > 0) {
+      const targetIdx = nextPayload.items.findIndex(
+        (item) => resolveItemPricingStatus(item) === 'missing_price',
+      )
+      if (targetIdx >= 0) {
+        nextPayload.items[targetIdx] = {
+          ...nextPayload.items[targetIdx],
+          unit_price: num,
+          pricingStatus: 'priced',
+        }
+      }
+    }
+  } else if (lowerField === 'description' && nextPayload.items.length > 0) {
+    nextPayload.items[0] = { ...nextPayload.items[0], description: rawValue }
+  }
+
+  const totals = computeAuthoritativeTotals(nextPayload.items, {
+    globalVatPercent: nextPayload.global_vat_percent ?? 7.5,
+    discountType: nextPayload.discount_type ?? 'percent',
+    discountTiming: nextPayload.discount_timing ?? 'before_tax',
+    discountValue: nextPayload.discount ?? 0,
+    whtType: nextPayload.wht_type ?? 'percent',
+    whtValue: nextPayload.wht ?? 0,
+    extraCharges: nextPayload.extra_charges ?? [],
+    fixedCharges: {
+      workmanship: nextPayload.workmanship,
+      transportation: nextPayload.transportation,
+      shipping: nextPayload.shipping,
+    },
+  })
+
+  const remainingQuestions = (proposal.clarification?.questions ?? []).filter(
+    (q) => q.id !== field && q.id !== patch.itemId,
+  )
+
+  return ensureProposalIntegrity({
+    ...proposal,
+    payload: nextPayload,
+    computedTotals: {
+      subtotal: totals.subtotal,
+      vat: totals.vat,
+      total: totals.totalPayable,
+      wht: totals.wht,
+      discount: totals.discount,
+      extraChargesTotal: totals.extraChargesTotal,
+      items: totals.items,
+    },
+    clarificationAnswers: field
+      ? { ...(proposal.clarificationAnswers ?? {}), [field]: rawValue }
+      : proposal.clarificationAnswers,
+    clarification:
+      proposal.clarification && remainingQuestions.length > 0
+        ? { ...proposal.clarification, questions: remainingQuestions }
+        : undefined,
+  })
 }
 
 interface ModifySnapshotRow {

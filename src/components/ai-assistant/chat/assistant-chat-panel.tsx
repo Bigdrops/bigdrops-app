@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { FileText, CheckCircle2, Clock, X, EyeOff, Check, FileCheck, Loader2 } from 'lucide-react'
-import type { BoluProposal } from '@/lib/ai-assistant/bolu-operations'
+import { summarizeProposalDraftItems, type BoluProposal } from '@/lib/ai-assistant/bolu-operations'
 import { describeBoluDiscountTiming, describeBoluVatRate } from '@/lib/ai-assistant/bolu-commercial-state'
 import type {
   BoluClientCreateInput,
@@ -497,7 +497,7 @@ export function InvoicePanel({
               </button>
               <button
                 type="button"
-                disabled={submitting}
+                disabled={submitting || !summarizeProposalDraftItems(proposal).isGate1Ready}
                 className="flex-1 min-h-[42px] px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#0f172a] hover:bg-[#1e293b] text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white shadow-sm transition active:scale-[0.98] flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                 onClick={handleApprove}
               >

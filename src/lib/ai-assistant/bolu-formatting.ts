@@ -46,7 +46,8 @@ export const MAX_PROMPT_RECORDS = 10
 export function factsAsPrompt(facts: Awaited<ReturnType<typeof readBoluContextFacts>>): string {
   if (facts.kind === 'message') return facts.text
   if (facts.kind === 'failure') return 'The requested records could not be retrieved.'
-  if (facts.records.length === 0) return 'No matching records were found in the authorized business data.'
+  const contextText = facts.text?.trim() ? `${facts.text.trim()}\n\n` : ''
+  if (facts.records.length === 0) return `${contextText}No matching records were found in the authorized business data.`
 
   const shown = facts.records.slice(0, MAX_PROMPT_RECORDS)
   const blocks = shown.map((record) =>
@@ -59,13 +60,14 @@ export function factsAsPrompt(facts: Awaited<ReturnType<typeof readBoluContextFa
       `Status: ${escapePromptValue(record.status)}`,
       `Total: ${formatRecordAmount(record.total)}`,
       `Balance due: ${formatRecordAmount(record.balanceDue)}`,
+      record.notes ? `Notes: ${escapePromptValue(record.notes)}` : null,
     ].filter(Boolean).join('\n'),
   )
 
   if (facts.hasMore || facts.records.length > shown.length) {
     blocks.push('More matching records exist than are shown here.')
   }
-  return blocks.join('\n\n')
+  return `${contextText}${blocks.join('\n\n')}`
 }
 
 /**

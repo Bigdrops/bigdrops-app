@@ -343,6 +343,8 @@ export function BoluChatWorkspace({
     selectProposalClient,
     createProposalClient,
     answerBoluClarification,
+    applyDecisionCardPatch,
+    gate1HighlightOpId,
     error,
     clearError,
   } = useBoluThread({
@@ -471,6 +473,15 @@ export function BoluChatWorkspace({
       (activeProposal.status === 'pending_approval' || activeProposal.status === 'approved_pending_save')
     if (actionable && viewport !== 'fold-closed') setPanelOpen(true)
   }, [activeProposal, viewport])
+
+  useEffect(() => {
+    if (!gate1HighlightOpId) return
+    if (viewport === 'fold-closed') setPanelOpen(true)
+    const target = typeof document !== 'undefined'
+      ? document.querySelector('.ac-card-actions, .ac-panel-footer')
+      : null
+    target?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+  }, [gate1HighlightOpId, viewport])
 
   const decisionItems = useMemo<DecisionCardItem[]>(() => {
     if (!activeProposal || activeProposal.status !== 'pending_approval') return []
@@ -903,8 +914,11 @@ export function BoluChatWorkspace({
       ...prev,
       [`${activeProposal.opId}:${item.id}`]: true,
     }))
-    const editPrompt = item.field ? `Set ${item.field} to ${chosen}` : chosen
-    await handleSend(editPrompt)
+    await applyDecisionCardPatch(activeProposal.opId, {
+      field: item.field,
+      itemId: item.id,
+      value: chosen,
+    })
   }
 
   const decisionCardNode =

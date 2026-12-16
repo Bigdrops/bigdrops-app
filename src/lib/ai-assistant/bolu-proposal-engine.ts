@@ -21,6 +21,8 @@ import {
   buildBoluAdvanceConfigProposal,
   clarificationForClientResolution,
   computeAuthoritativeTotals,
+  formatDeterministicDraftSummary,
+  normalizeIssueDate,
   type BoluProposal,
   type BoluClientResolution,
   type BoluModelSuggestion,
@@ -129,6 +131,21 @@ export interface InterpretBoluProposalResult {
 
 const stripDashes = (text: string): string => text.replace(/—/g, ', ').replace(/–/g, '-')
 
+/**
+ * Bounded diagnostic metadata for a malformed operation envelope. It never
+ * includes the raw payload, customer details, credentials or secret text.
+ */
+export function buildMalformedOperationDiagnostic(rawText: string, reason: string) {
+  const text = String(rawText ?? '')
+  const operationType = text.match(/"operationType"\s*:\s*"([A-Za-z0-9_-]{1,40})"/)
+  return {
+    reason: String(reason ?? 'Malformed structured operation JSON payload.').slice(0, 120),
+    textLength: text.length,
+    hasOperationEnvelope: /"bolu_operation"/.test(text),
+    operationTypeHint: operationType ? operationType[1] : null,
+  }
+}
+
 function parseModelSuggestions(raw: unknown): BoluModelSuggestion[] {
   if (!Array.isArray(raw)) return []
   const items: BoluModelSuggestion[] = []
@@ -207,11 +224,15 @@ export async function interpretBoluProposal(
   }
 
   if (envelope.error) {
-    const errorMsg = `I received an operation proposal, but the structured payload was malformed:\n- ${envelope.error}`
+    console.warn(
+      '[bolu-proposal-engine] Malformed structured operation payload:',
+      buildMalformedOperationDiagnostic(input.rawText, envelope.error),
+    )
     return {
       hasOperation: true,
       proposal: null,
-      finalText: `${finalText}\n\n${errorMsg}`,
+      // Never expose the model's raw text, malformed JSON or payload fragments.
+      finalText: 'I could not prepare that document. Please try again.',
       mergedFromMessageId: null,
       error: envelope.error,
     }
@@ -221,7 +242,7 @@ export async function interpretBoluProposal(
     return {
       hasOperation: true,
       proposal: null,
-      finalText,
+      finalText: 'I could not prepare that document. Please try again.',
       mergedFromMessageId: null,
     }
   }
@@ -241,7 +262,7 @@ export async function interpretBoluProposal(
     return {
       hasOperation: true,
       proposal: null,
-      finalText: `${finalText}\n\n${errorMsg}`,
+      finalText: errorMsg,
       mergedFromMessageId: null,
       error: errorMsg,
     }
@@ -254,7 +275,7 @@ export async function interpretBoluProposal(
     return {
       hasOperation: true,
       proposal: null,
-      finalText: `${finalText}\n\n${errorMsg}`,
+      finalText: errorMsg,
       mergedFromMessageId: null,
       error: errorMsg,
     }
@@ -326,9 +347,13 @@ export async function interpretBoluProposal(
         clientName: suppliedPayload.client_name,
         clientId: suppliedPayload.client_id,
       })
-      const resolvedPayload = client
+      const basePayload = client
         ? { ...suppliedPayload, client_id: client.id, client_name: client.name }
         : suppliedPayload
+      const resolvedPayload = {
+        ...basePayload,
+        issue_date: normalizeIssueDate(basePayload.issue_date, input.userText),
+      }
 
       const previous = input.previousProposal
       const taskClassification = classifyCreateTask({
@@ -499,6 +524,11 @@ export async function interpretBoluProposal(
               extraChargesTotal: totals.extraChargesTotal,
               items: totals.items,
             }
+          } else if (commercial.unpricedCandidates?.length > 0 && commercial.clarification) {
+            commercial = {
+              ...commercial,
+              readyForProposal: false,
+            }
           } else {
             const question = {
               id: 'commercial-discrepancy',
@@ -524,9 +554,15 @@ export async function interpretBoluProposal(
           const hasDiscrepancy = commercial.questions.some(
             (question) => question.field === 'commercialDiscrepancy' && !question.resolved,
           )
-          // A basis question keeps the authorized lines; a role or discrepancy
-          // question must not leak a billable amount.
-          if (commercial.billableLines.length === 0 || hasDiscrepancy) {
+          const hasMissingPriceItems = proposal.payload.items.some(
+            (item) => item.pricingStatus === 'missing_price',
+          )
+          // Unpriced RFQs with zero priced lines stay empty until unit prices arrive;
+          // when priced lines exist alongside missing_price items, preserve all extracted
+          // items so Gate 1 / Preview never silently collapse to 0 items.
+          const isUnpricedRfqOnly =
+            commercial.billableLines.length === 0 && (commercial.unpricedCandidates?.length ?? 0) > 0
+          if (isUnpricedRfqOnly || (hasDiscrepancy && !hasMissingPriceItems)) {
             proposal.payload = { ...proposal.payload, items: [] }
             const zero = computeAuthoritativeTotals([])
             proposal.computedTotals = {
@@ -557,6 +593,13 @@ export async function interpretBoluProposal(
       }
 
       parsedProposal = proposal
+      if (
+        parsedProposal.payload.items.some((item) => item.pricingStatus === 'missing_price') ||
+        (parsedProposal.commercialState?.readyForProposal === false && parsedProposal.payload.items.length === 0)
+      ) {
+        const deterministic = formatDeterministicDraftSummary(parsedProposal)
+        finalText = resolution.status === 'resolved' ? deterministic : `${deterministic}\n\n${finalText}`.trim()
+      }
     } else {
       finalText = `${finalText}\n\nI attempted to prepare the ${documentFamily} creation proposal, but required details were invalid or missing:\n- ${validation.errors.join('\n- ')}`
     }

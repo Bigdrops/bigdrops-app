@@ -11,6 +11,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { getBoluSuggestions } from '@/lib/ai-assistant/bolu-context'
+import { summarizeProposalDraftItems } from '@/lib/ai-assistant/bolu-operations'
 import { formatNaira } from '@/lib/formatters/money'
 import { AdvanceConfigPreview } from '@/components/ai-assistant/chat/assistant-chat-parts'
 import type { BoluRuntimeState, createBoluRuntime } from '@/lib/ai-assistant/bolu-runtime'
@@ -219,6 +220,7 @@ export function AssistantSheet({ open, onOpenChange, runtime, state }: Assistant
                     type="button"
                     size="sm"
                     className="flex-1"
+                    disabled={!summarizeProposalDraftItems(state.activeProposal).isGate1Ready}
                     onClick={() => runtime.approveProposal(state?.activeProposal?.opId)}
                   >
                     Approve Changes (Gate 1)

@@ -14,6 +14,7 @@ export type BoluRecord = {
   date: string | null
   validUntil?: string | null
   paymentTerms?: string | null
+  notes?: string | null
   status: string | null
   total: number | null
   balanceDue: number | null
@@ -28,7 +29,7 @@ export type BoluRecord = {
 export type BoluFactFailureCode = 'lookup_failed' | 'not_authorized' | 'tenant_unavailable'
 
 export type BoluFactResult =
-  | { kind: 'records'; records: BoluRecord[]; hasMore: boolean }
+  | { kind: 'records'; records: BoluRecord[]; hasMore: boolean; text?: string }
   | { kind: 'message'; text: string }
   | { kind: 'failure'; code: BoluFactFailureCode }
 
@@ -497,6 +498,10 @@ export interface BoluClientMatch {
   email?: string | null
   phone?: string | null
   contactPerson?: string | null
+  // Verified present on clients in supabase/migrations/20260520090000_core_tables.sql.
+  address?: string | null
+  city?: string | null
+  state?: string | null
 }
 
 export type BoluClientSearchResult =
@@ -547,7 +552,7 @@ async function queryClientMatches(
 
   let queryBuilder = tenantClient
     .from('clients')
-    .select('id, name, email, phone, contact_person')
+    .select('id, name, email, phone, contact_person, address, city, state')
     .is('archived_at', null)
 
   if (typeof (queryBuilder as any).or === 'function') {
@@ -565,12 +570,18 @@ async function queryClientMatches(
     email: string | null
     phone: string | null
     contact_person: string | null
+    address: string | null
+    city: string | null
+    state: string | null
   }> | null ?? []).map((d) => ({
     id: d.id,
     name: d.name ?? '',
     email: d.email ?? null,
     phone: d.phone ?? null,
     contactPerson: d.contact_person ?? null,
+    address: d.address ?? null,
+    city: d.city ?? null,
+    state: d.state ?? null,
   }))
 
   return { clients, error: null }
@@ -709,7 +720,7 @@ export async function readBoluClient(
   if (!clean || !tenantClient.isReady) return null
   const { data, error } = await tenantClient
     .from('clients')
-    .select('id, name, email, phone, contact_person')
+    .select('id, name, email, phone, contact_person, address, city, state')
     .eq('id', clean)
     .is('archived_at', null)
     .maybeSingle()
@@ -720,6 +731,9 @@ export async function readBoluClient(
     email: data.email ?? null,
     phone: data.phone ?? null,
     contactPerson: data.contact_person ?? null,
+    address: data.address ?? null,
+    city: data.city ?? null,
+    state: data.state ?? null,
   }
 }
 
@@ -774,14 +788,14 @@ export async function readRecentClientDocuments(
     const [{ data: invoices }, { data: quotations }] = await Promise.all([
       tenantClient
         .from('invoices')
-        .select('id, invoice_number, invoice_title, client_name, issue_date, total')
+        .select('id, invoice_number, invoice_title, client_name, issue_date, total, notes')
         .eq('client_id', clientId)
         .is('archived_at', null)
         .order('issue_date', { ascending: false })
         .limit(3),
       tenantClient
         .from('quotations')
-        .select('id, quotation_number, quotation_title, client_name, issue_date, total')
+        .select('id, quotation_number, quotation_title, client_name, issue_date, total, notes')
         .eq('client_id', clientId)
         .is('archived_at', null)
         .order('issue_date', { ascending: false })
@@ -796,6 +810,7 @@ export async function readRecentClientDocuments(
         title: row.invoice_title ?? null,
         clientName: row.client_name ?? null,
         date: row.issue_date ?? null,
+        notes: row.notes ?? null,
         status: null,
         total: row.total == null ? null : Number(row.total),
         balanceDue: null,
@@ -808,6 +823,7 @@ export async function readRecentClientDocuments(
         title: row.quotation_title ?? null,
         clientName: row.client_name ?? null,
         date: row.issue_date ?? null,
+        notes: row.notes ?? null,
         status: null,
         total: row.total == null ? null : Number(row.total),
         balanceDue: null,
@@ -974,6 +990,12 @@ export async function searchBoluCatalog(
   }
 }
 
+/** Recent-document reference line, with a bounded notes excerpt for prompt context. */
+function recentDocumentFact(doc: BoluRecord): string {
+  const notes = typeof doc.notes === 'string' ? doc.notes.trim().slice(0, 200) : ''
+  return `• ${doc.number} (${doc.date || 'no date'}) - ${doc.total ?? 0}${notes ? ` | Notes: ${notes}` : ''}`
+}
+
 /**
  * Discovers business context facts for write/mutation requests before model generation.
  * Injects verified client, document, or catalog facts so the model builds accurate proposals.
@@ -998,7 +1020,7 @@ export async function resolveOperationFacts(input: {
       if (clientResult.status === 'exact_match' || clientResult.status === 'single_match') {
         const c = clientResult.client
         factsList.push(
-          `Verified client in business records:\n- ID: "${c.id}"\n- Name: "${c.name}"${c.phone ? `\n- Phone: "${c.phone}"` : ''}${c.email ? `\n- Email: "${c.email}"` : ''}`,
+          `Verified client in business records:\n- ID: "${c.id}"\n- Name: "${c.name}"${c.phone ? `\n- Phone: "${c.phone}"` : ''}${c.email ? `\n- Email: "${c.email}"` : ''}${c.address ? `\n- Address: "${c.address}"` : ''}${c.city ? `\n- City: "${c.city}"` : ''}${c.state ? `\n- State: "${c.state}"` : ''}`,
         )
         // The client's own recent documents are real context for a new
         // proposal. They are references only; no value is copied automatically.
@@ -1007,7 +1029,7 @@ export async function resolveOperationFacts(input: {
           recordsFound.push(...recent.invoices)
           factsList.push(
             `Recent invoices for this client:\n${recent.invoices
-              .map((doc) => `• ${doc.number} (${doc.date || 'no date'}) - ${doc.total ?? 0}`)
+              .map(recentDocumentFact)
               .join('\n')}`,
           )
         }
@@ -1015,7 +1037,7 @@ export async function resolveOperationFacts(input: {
           recordsFound.push(...recent.quotations)
           factsList.push(
             `Recent quotations for this client:\n${recent.quotations
-              .map((doc) => `• ${doc.number} (${doc.date || 'no date'}) - ${doc.total ?? 0}`)
+              .map(recentDocumentFact)
               .join('\n')}`,
           )
         }
@@ -1093,7 +1115,7 @@ export async function resolveOperationFacts(input: {
   }
 
   if (recordsFound.length > 0) {
-    return { kind: 'records', records: recordsFound, hasMore: false }
+    return { kind: 'records', records: recordsFound, hasMore: false, text: factsList.join('\n\n') || undefined }
   }
 
   if (factsList.length > 0) {

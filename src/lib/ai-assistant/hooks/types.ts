@@ -98,6 +98,13 @@ export interface UseBoluThreadReturn {
     questionId: string,
     answer: BoluClarificationAnswer,
   ) => Promise<boolean>
+  /** Patches a pending proposal field directly from DecisionCard without routing through chat. */
+  applyDecisionCardPatch: (
+    opId: string | undefined,
+    patch: { field?: string; itemId?: string; value: string },
+  ) => Promise<boolean>
+  /** OpId of a Gate 1 card to highlight when user types an affirmative in chat. */
+  gate1HighlightOpId: string | null
   /** The pending proposal's open questions, for reuse by any surface. */
   activeClarification: BoluClarification | null
   clearError: () => void

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Check, Loader2, Sparkles, AlertCircle, FileCheck, FileText, ShieldAlert, ArrowRight, Search, UserPlus, X, type LucideIcon } from 'lucide-react'
-import type {
-  BoluAdvanceConfigProposal,
-  BoluAdvanceFieldKey,
-  BoluClientResolution,
-  BoluProposal,
+import {
+  summarizeProposalDraftItems,
+  type BoluAdvanceConfigProposal,
+  type BoluAdvanceFieldKey,
+  type BoluClientResolution,
+  type BoluProposal,
 } from '@/lib/ai-assistant/bolu-operations'
 import { describeBoluDiscountTiming, describeBoluVatRate } from '@/lib/ai-assistant/bolu-commercial-state'
 import type {
@@ -1729,8 +1730,8 @@ export function ProposalCardView({
           </button>
           <button
             type="button"
-            disabled={submittingGate1}
-            className="ac-btn ac-btn--solid px-4 py-1.5 rounded-lg text-xs font-semibold bg-[var(--ac-accent)] text-white hover:opacity-90 shadow-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-wait"
+            disabled={submittingGate1 || !summarizeProposalDraftItems(proposal).isGate1Ready}
+            className="ac-btn ac-btn--solid px-4 py-1.5 rounded-lg text-xs font-semibold bg-[var(--ac-accent)] text-white hover:opacity-90 shadow-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             onClick={handleApprove}
           >
             {submittingGate1 ? (

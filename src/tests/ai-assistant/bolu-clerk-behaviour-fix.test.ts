@@ -336,7 +336,7 @@ test('Consent phrases are recognised and new instructions are not consent', () =
   }
 })
 
-test('"Yes, go ahead" after a proposal acts on the pending proposal with no new confirmation prompt', async () => {
+test('"Yes, go ahead" after a proposal does not auto-approve Gate 1 and reminds the user to tap Approve Changes', async () => {
   const providerText = envelope({
     operationType: 'create-document',
     documentFamily: 'quotation',
@@ -351,18 +351,17 @@ test('"Yes, go ahead" after a proposal acts on the pending proposal with no new 
   assert.ok(opId)
   assert.equal(providerCalls(), 1)
 
-  // The user's typed reply acts on the pending proposal: the existing Gate 1
-  // approval runs, no new provider turn happens, and nothing is saved.
+  // Gate 1 is tap-only: typing an affirmative reminds the user to tap Approve Changes.
   await runtime.submit('Yes, go ahead')
 
   const after = runtime.getState()
   assert.equal(providerCalls(), 1, 'a consent reply must not start another confirmation round')
-  assert.equal(after.status, 'awaiting_save')
+  assert.equal(after.status, 'awaiting_approval')
   assert.equal(after.activeProposal?.opId, opId)
-  assert.equal(after.activeProposal?.status, 'approved_pending_save')
+  assert.equal(after.activeProposal?.status, 'pending_approval')
   assert.equal(after.error, null)
   const lastAssistant = [...after.messages].reverse().find((m) => m.role === 'assistant')
-  assert.equal(boluApprovalQuestionIn(lastAssistant?.content ?? ''), null)
+  assert.match(lastAssistant?.content ?? '', /tap Approve Changes/i)
 })
 
 test('A model reply that only asks permission is never shown as the answer', async () => {

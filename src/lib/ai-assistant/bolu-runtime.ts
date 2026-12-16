@@ -14,6 +14,7 @@ import { sendBoluProviderRequest } from './bolu-transport'
 import type { TenantClient } from '@/lib/tenantClient'
 import {
   isProposalStale,
+  summarizeProposalDraftItems,
 } from './bolu-operations'
 import {
   interpretBoluProposal,
@@ -83,6 +84,14 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
       dispatch({ type: 'ERROR', requestId: state.activeRequestId ?? 0, message: 'This proposal has expired. Please propose again.' })
       return
     }
+    if (!summarizeProposalDraftItems(state.activeProposal).isGate1Ready) {
+      dispatch({
+        type: 'ERROR',
+        requestId: state.activeRequestId ?? 0,
+        message: 'Complete missing item prices or pending questions before approving.',
+      })
+      return
+    }
     dispatch({ type: 'GATE1_APPROVE', opId })
   }
 
@@ -106,19 +115,15 @@ export function createBoluRuntime(dependencies: BoluRuntimeDependencies) {
     async submit(text: string) {
       const clean = text.trim()
       if (!state || !clean) return
-      // A short affirmative reply ("yes", "go ahead", "I've given my consent")
-      // to a proposal that is waiting at Gate 1 acts on that pending proposal
-      // through the existing Gate 1 reducer action. It never starts another
-      // confirmation round, and it never saves: Gate 2 stays explicit.
-      // This is checked before the idle guard: a pending proposal holds the
-      // runtime in awaiting_approval, which is exactly when the reply arrives.
+      // Gate 1 and Gate 2 are tap-only: typed "yes" / "go ahead" never auto-approves.
+      // When a proposal is awaiting Gate 1 or Gate 2, remind the user to tap the card button.
       const pending = state.activeProposal
       if (
         pending &&
-        pending.status === 'pending_approval' &&
+        (pending.status === 'pending_approval' || pending.status === 'approved_pending_save') &&
         isBoluProposalConsent(clean)
       ) {
-        approvePendingProposal(pending.opId)
+        dispatch({ type: 'TAP_CONSENT_REMINDER', userText: clean })
         return
       }
       if (state.status !== 'idle') return
