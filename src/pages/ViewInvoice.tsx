@@ -30,6 +30,7 @@ import "@/components/document-view/shared/documentViewTheme.css";
 export default function ViewInvoice() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const ui = useDocumentUIState();
 
   const [isRedirecting, setIsRedirecting] = useState(false);
@@ -126,6 +127,32 @@ export default function ViewInvoice() {
     signatories, advanceInvoiceProjection, viewModel, ui, refresh, setInvoice,
     pdfOutput, setPdfOutput, pdfTemplateId, settingsData: settings
   });
+
+  useEffect(() => {
+    if (!invoice?.id) return;
+    const navState = (location.state ?? null) as Record<string, unknown> | null;
+    if (!navState) return;
+
+    const shouldOpenRevert = navState.openRevertModal === true;
+    const shouldOpenAdvance = navState.openAdvanceSheet === true;
+    if (!shouldOpenRevert && !shouldOpenAdvance) return;
+
+    if (shouldOpenRevert) actions.openRevertFlow();
+    else if (shouldOpenAdvance) actions.openCreateAdvanceSheet();
+
+    const { openRevertModal: _omitRevert, openAdvanceSheet: _omitAdvance, ...remainingState } = navState;
+    navigate(location.pathname, {
+      replace: true,
+      state: Object.keys(remainingState).length > 0 ? remainingState : null,
+    });
+  }, [
+    invoice?.id,
+    location.pathname,
+    location.state,
+    navigate,
+    actions.openRevertFlow,
+    actions.openCreateAdvanceSheet,
+  ]);
 
   const logoUrl = useMemo(() => resolveCanonicalLogoUrl(settings), [settings]);
 
