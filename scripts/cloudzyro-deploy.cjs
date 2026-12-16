@@ -376,13 +376,15 @@ function findUploadUrl(result) {
   return match ? match[0] : null
 }
 
-function findUploadId(result, uploadUrl) {
+function findUploadId(result) {
   const parsed = toolJson(result) || {}
   const direct = parsed.upload_id || parsed.uploadId || (parsed.data && (parsed.data.upload_id || parsed.data.uploadId))
-  if (direct) return String(direct)
-  const match = toolText(result).match(/upload_id["']?\s*[:=]\s*["']?([A-Za-z0-9._~-]+)/)
+  if (direct) return String(direct).trim()
+  const text = toolText(result)
+  const match = text.match(/upload[_ ]?id\s*\*{0,2}\s*[:=]\s*\*{0,2}\s*["']?([A-Za-z0-9._~-]+)/i)
   if (match) return match[1]
-  if (uploadUrl) return uploadUrl.split('/').pop()
+  const prefixed = text.match(/\bup_[A-Za-z0-9._~-]+\b/)
+  if (prefixed) return prefixed[0]
   return null
 }
 
@@ -400,8 +402,11 @@ function findVersion(result) {
   ]
   const found = candidates.find((value) => value !== undefined && value !== null)
   if (found !== undefined) return String(found)
-  const match = toolText(result).match(/"version"\s*:\s*"?(\d+)/)
-  return match ? match[1] : null
+  const text = toolText(result)
+  const jsonMatch = text.match(/"version"\s*:\s*"?(\d+)/i)
+  if (jsonMatch) return jsonMatch[1]
+  const proseMatch = text.match(/\bversion\s*[:#]?\s*(\d+)\b/i)
+  return proseMatch ? proseMatch[1] : null
 }
 
 function findStatus(result) {
@@ -414,8 +419,11 @@ function findStatus(result) {
   ]
   const found = candidates.find((value) => typeof value === 'string' && value.length > 0)
   if (found) return found
-  const match = toolText(result).match(/status["']?\s*[:=]\s*["']?([A-Za-z][A-Za-z ]{1,40})/)
-  return match ? match[1].trim() : null
+  const text = toolText(result)
+  const match = text.match(/(?:status|state)["']?\s*[:=]\s*["']?([A-Za-z][A-Za-z ]{1,40})/i)
+  if (match) return match[1].trim()
+  const known = text.match(/\b(Waiting to start|Live now|Building|Starting|Failed|Error|Cancelled|Stopped|Crash(?:ed)?)\b/i)
+  return known ? known[1] : null
 }
 
 function findDeploymentId(result) {
@@ -506,8 +514,8 @@ async function main() {
   const sessionId = await mcpInitialize(tokenEntry.token)
   const upload = await mcpCallTool(tokenEntry.token, sessionId, 'get_upload_link', { site: SITE })
   const uploadUrl = findUploadUrl(upload.result)
-  const uploadId = findUploadId(upload.result, uploadUrl)
-  if (!uploadUrl || !uploadId) throw new Error('Cloudzyro did not return an upload URL and upload id')
+  const uploadId = findUploadId(upload.result)
+  if (!uploadUrl || !uploadId) throw new Error('Cloudzyro did not return an upload URL and upload id (expected "Upload ID: up_...")')
   info(`upload id ${mask(uploadId)}`)
 
   const zip = fs.readFileSync(zipPath)
@@ -525,8 +533,13 @@ async function main() {
     upload_id: uploadId,
     message: DEPLOY_MESSAGE,
   })
-  const version = findVersion(deploy.result)
-  const deploymentId = findDeploymentId(deploy.result)
+  let version = findVersion(deploy.result)
+  let deploymentId = findDeploymentId(deploy.result)
+  if (!version) {
+    const latest = await mcpCallTool(tokenEntry.token, sessionId, 'get_deployment', { site: SITE })
+    version = findVersion(latest.result)
+    deploymentId = deploymentId || findDeploymentId(latest.result)
+  }
   ok(`deploy requested${version ? ` for version ${version}` : ''}`)
 
   // 8. Poll.
@@ -581,6 +594,10 @@ module.exports = {
   HEALTH_URL,
   MCP_URL,
   SITE,
+  findStatus,
+  findUploadId,
+  findUploadUrl,
+  findVersion,
   inspectArchive,
   inspectArchiveEntries,
   inspectArchivePackageJson,

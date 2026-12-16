@@ -139,13 +139,22 @@ bun test src/tests/ai-assistant/server.test.ts
 
 ### 4.4 Deploying via Cloudzyro MCP
 
-Deploy with the Cloudzyro MCP tools. Use the MCP tools whenever they are available in the session.
+Use the repository deploy script for the standard workflow:
+
+```bash
+bun run cloudzyro:deploy -- --dry-run
+bun run cloudzyro:deploy
+```
+
+`OBSERVATION`: `scripts/cloudzyro-deploy.cjs` runs typecheck, Bolu server tests, archive build, archive inspection, token check, upload, deploy, polling, and health verification. It stops at the first failure. The dry run performs steps 1-6 and sends nothing. The script refuses an expired token; refresh or reconnect as described in section 4.5.
+
+When MCP tools are available in the session and you need to deploy by hand, use these steps. Use the exact `Upload ID` value from `get_upload_link`, not the token in the upload URL.
 
 1. **Connect once:** the MCP server is `https://api.cloudzyro.com/mcp`. The first connection opens a browser sign-in. Approve it once; the token is stored and reused.
-2. **Refresh if expired:** if the token has expired, reconnect the MCP server in your AI tool. Do not edit token files by hand. Freebuff Desktop reads its MCP servers from `C:\Users\DELL\.agents\mcp.json`, where `cloudzyro` is registered as `{ "type": "http", "url": "https://api.cloudzyro.com/mcp" }`; restart Freebuff to pick up a change.
-3. **Upload:** call `get_upload_link` with `{ "site": "bourxe-api" }`, then `PUT` the ZIP with `Content-Type: application/zip`.
-4. **Deploy:** call `deploy_upload` with `{ "site": "bourxe-api", "upload_id": "<id>", "message": "<short change summary>" }`.
-5. **Confirm:** poll `get_deployment` with `{ "site": "bourxe-api", "version": <N> }` until the status is `Live now`. Confirm the new version is live and the previous version is not.
+2. **Refresh if expired:** reconnect the MCP server in your AI tool, or refresh with the OAuth endpoint in section 4.5. Do not edit token files by hand. Freebuff Desktop reads its MCP servers from `C:\Users\DELL\.agents\mcp.json`, where `cloudzyro` is registered as `{ "type": "http", "url": "https://api.cloudzyro.com/mcp" }`; restart Freebuff to pick up a change.
+3. **Upload:** call `get_upload_link` with `{ "site": "bourxe-api" }`. It returns an upload URL and text with `Upload ID: <up_...>`. Upload the ZIP to the URL with `PUT` and `Content-Type: application/zip`.
+4. **Deploy:** call `deploy_upload` with `{ "site": "bourxe-api", "upload_id": "<up_...>", "message": "<short change summary>" }`. Use the explicit `up_...` ID. Do not use the token from `https://api.cloudzyro.com/upload/<token>` as the upload ID.
+5. **Confirm:** if `deploy_upload` does not return a version, call `get_deployment` with `{ "site": "bourxe-api" }` to read the latest version. Then poll `get_deployment` with `{ "site": "bourxe-api", "version": <N> }` until the status is `Live now`. Confirm the new version is live and the previous version is not.
 6. **Verify:** check `https://bourxe-api.cloudzyro.app/health` returns `200` with `status: "ok"`.
 
 The start command comes from the `start` script in the uploaded `package.json` (`bun run server`). It is not set in the console.
@@ -154,7 +163,7 @@ The start command comes from the `start` script in the uploaded `package.json` (
 
 `REFERENCE` / `OBSERVATION`: Cloudzyro deployments use the Cloudzyro MCP server at `https://api.cloudzyro.com/mcp` with OAuth bearer authentication. Follow these steps:
 
-1. **Obtain an upload link:** Call the MCP tool `get_upload_link` with `{ "site": "bourxe-api" }`. It returns a single-use `upload_id` (valid for 15 minutes) and an upload URL (`https://api.cloudzyro.com/upload/<token>`).
+1. **Obtain an upload link:** Call the MCP tool `get_upload_link` with `{ "site": "bourxe-api" }`. The response contains a single-use upload URL (`https://api.cloudzyro.com/upload/<token>`) and an explicit `Upload ID: up_...` value (valid for 15 minutes). Use the `up_...` value for `deploy_upload`. The `<token>` in the upload URL is not the upload ID.
 2. **Upload the ZIP archive:** Send an HTTP `PUT` request to the upload URL. Use `Content-Type: application/zip` and the raw bytes of `cloudzyro-server-only.zip`. Cloudzyro answers `200 OK` with `Received <size>`.
 3. **Trigger deployment:** Call the MCP tool `deploy_upload` with:
 
@@ -168,7 +177,7 @@ The start command comes from the `start` script in the uploaded `package.json` (
 
 4. **Poll deployment status:** Call the MCP tool `get_deployment` with `{ "site": "bourxe-api", "version": <N> }`. Repeat the call until the status moves through `Waiting to start` -> `Building` -> `Starting` -> `Live now`.
 
-> **OAuth Token Refresh:** `OBSERVATION`: The MCP OAuth token is in `C:\Users\DELL\.gemini\mcp-oauth-tokens.json`. If the token is expired, refresh it against `https://console.cloudzyro.com/api/auth/oauth2/token` before you call `https://api.cloudzyro.com/mcp`. Use `grant_type=refresh_token` with the `refresh_token` and `client_id` values.
+> **OAuth Token Refresh:** `OBSERVATION`: The MCP OAuth token is in `C:\Users\DELL\.gemini\mcp-oauth-tokens.json`. If the token is expired, either reconnect the Cloudzyro MCP server or refresh it against `https://console.cloudzyro.com/api/auth/oauth2/token` before you call `https://api.cloudzyro.com/mcp`. Use `grant_type=refresh_token` with the `refresh_token` and `client_id` values. Do not edit token files by hand. The deploy script refuses an expired token with this same instruction.
 
 `UNKNOWN`: This guide cannot inspect whether Cloudzyro runs `bun install` with or without `--frozen-lockfile` when `bun.lock` is absent. Prior builds succeeded with `bun.lock` omitted.
 
@@ -491,6 +500,8 @@ curl -i -X POST https://bourxe-api.cloudzyro.app/api/bolu-save
 
 | Symptom | Likely Cause | Diagnostic & Remediation Steps |
 | :--- | :--- | :--- |
+| **`deploy_upload` rejects the upload ID** | The caller used the upload URL token instead of the explicit `Upload ID: up_...` value. | Call `get_upload_link` again. Read the `Upload ID: up_...` line from the response, then call `deploy_upload` with that exact value. The deploy script now reads this line. Do not use the last path segment of the upload URL. |
+| **Deployment status does not appear after `deploy_upload`** | The `deploy_upload` response did not include a version. | Call `get_deployment` with `{ "site": "bourxe-api" }` to read the latest version, then poll with `{ "site": "bourxe-api", "version": <N> }`. The deploy script does this fallback. |
 | **Build fails looking for `/dist` (Static SPA detected)** | `vite` or `vite.config.js` leaked into the upload archive, or the build used the wrong `package.json`. | Rebuild with `bun scripts/build-cloudzyro-backend-zip.cjs`. Verify that `package.json` inside `cloudzyro-server-only.zip` matches `package.backend.json`. |
 | **Dependency install failure on Cloudzyro** | The archive includes a stale or mismatched `bun.lock`. | Confirm that `cloudzyro-server-only.zip` excludes `bun.lock`, so Cloudzyro resolves only the backend dependencies from `package.json`. |
 | **HTTP `503 Service Unavailable` or timeout on first request** | The free-tier Cloudzyro container sleeps after inactivity, or the container is still starting after deploy. | Poll `get_deployment` until the status is `Live now`. Retry `/health` after the container wakes, or configure external uptime pings to `/health`. |
