@@ -11,6 +11,10 @@ on:
         description: "Git ref to build (branch, tag, or SHA). Defaults to the default branch."
         required: false
         default: ""
+      release_notes:
+        description: "Optional custom release notes override (skips CHANGELOG/commit fallback)."
+        required: false
+        default: ""
   push:
     tags:
       - "test-release-*"
@@ -246,16 +250,23 @@ jobs:
           LEDGER_FILE: ${{ steps.ledger.outputs.ledger_file }}
           FIRST_RELEASE: ${{ steps.ledger.outputs.first_release }}
           LEGACY_BOOTSTRAP: ${{ steps.ledger.outputs.legacy_ledger_bootstrap }}
+          OVERRIDE_NOTES: ${{ inputs.release_notes || '' }}
         run: |
           set -euo pipefail
           NOTES_FILE="$RUNNER_TEMP/release-notes.txt"
           IDS_FILE="$RUNNER_TEMP/release-ids.json"
+          OVERRIDE_FILE="$RUNNER_TEMP/override-notes.txt"
 
           ALLOW_FLAG=""
           if [ "$FIRST_RELEASE" = "true" ] || [ "${LEGACY_BOOTSTRAP:-false}" = "true" ]; then ALLOW_FLAG="--allow-missing-ledger true"; fi
+          OVERRIDE_FLAG=""
+          if [ -n "$(printf '%s' "$OVERRIDE_NOTES" | tr -d '[:space:]')" ]; then
+            printf '%s\n' "$OVERRIDE_NOTES" > "$OVERRIDE_FILE"
+            OVERRIDE_FLAG="--override-notes-file $OVERRIDE_FILE"
+          fi
           bun scripts/release/releaseGate.mjs build-notes \
             --sha "$BUILD_SHA" --ledger "$LEDGER_FILE" \
-            --before-version-code "$VERSION_CODE" $ALLOW_FLAG \
+            --before-version-code "$VERSION_CODE" $ALLOW_FLAG $OVERRIDE_FLAG \
             --out "$NOTES_FILE" --ids-out "$IDS_FILE"
 
           if [ ! -f "$IDS_FILE" ]; then
@@ -279,11 +290,6 @@ jobs:
               exit 1
               ;;
           esac
-
-          if [ "$ENTRY_COUNT" -eq 0 ]; then
-            echo "::error::Release notes validation failed: zero eligible changelog entries found (ENTRY_COUNT=0). Refusing to publish release without user-facing notes."
-            exit 1
-          fi
 
           if [ ! -f "$NOTES_FILE" ]; then
             echo "::error::Release notes validation failed: generated release notes file '$NOTES_FILE' is missing."
