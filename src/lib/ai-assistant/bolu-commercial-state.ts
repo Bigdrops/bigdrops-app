@@ -15,6 +15,7 @@ import {
   parseCommercialRows,
   parseMarkdownCommercialTable,
   standardizeDescription,
+  type UnpricedCommercialTableRow,
 } from './bolu-commercial-language'
 
 export const BOLU_STANDARD_VAT_RATE = 7.5
@@ -105,6 +106,7 @@ export interface BoluCommercialState {
   }
   suppliedAmounts: BoluSuppliedAmount[]
   billableLines: BoluBillableLine[]
+  unpricedCandidates: UnpricedCommercialTableRow[]
   suggestions: BoluCommercialSuggestion[]
   questions: BoluCommercialQuestion[]
   clarification: BoluCommercialQuestion | null
@@ -232,6 +234,7 @@ export function createBoluCommercialState(): BoluCommercialState {
     },
     suppliedAmounts: [],
     billableLines: [],
+    unpricedCandidates: [],
     suggestions: [],
     questions: [],
     clarification: null,
@@ -255,6 +258,7 @@ function cloneState(state: BoluCommercialState): BoluCommercialState {
     },
     suppliedAmounts: state.suppliedAmounts.map((entry) => ({ ...entry })),
     billableLines: state.billableLines.map((entry) => ({ ...entry })),
+    unpricedCandidates: (state.unpricedCandidates ?? []).map((entry) => ({ ...entry })),
     suggestions: state.suggestions.map((entry) => ({ ...entry })),
     questions: state.questions.map((entry) => ({ ...entry })),
     mentionedActivities: [...state.mentionedActivities],
@@ -325,7 +329,7 @@ function extractActivities(text: string): string[] {
  * (`20 pieces`) and bare counts (`5 cable trays`) are not amounts.
  */
 function extractAmounts(text: string): Array<{ amount: number; raw: string }> {
-  const pattern = /(?:₦|N)?\s?(\d[\d,]*(?:\.\d+)?)\s*(k|m)?/gi
+  const pattern = /(?:₦|N)?\s?(\d[\d,]*(?:\.\d+)?)(?![.\d])\s*(k|m)?(?![a-zA-Z²³])/gi
   const amounts: Array<{ amount: number; raw: string }> = []
   let match: RegExpExecArray | null
   while ((match = pattern.exec(text)) !== null) {
@@ -333,8 +337,18 @@ function extractAmounts(text: string): Array<{ amount: number; raw: string }> {
     const numberText = match[1]
     const suffix = (match[2] ?? '').toLowerCase()
     const after = text.slice(match.index + match[0].length)
+    if (/^\.\d/.test(after)) continue
+    const hasCurrencyPrefix = /^(?:₦|NGN|N|[#$£€])/i.test(raw)
+    if (suffix === 'm' && !hasCurrencyPrefix) continue
     if (/^\s*va\b/i.test(after)) continue
-    if (!suffix && /^\s*(?:kva|kv|hz|mm|cm|kg|g|ml|l|pcs|pieces|units?|trays?|days?|%)/i.test(after)) continue
+    if (
+      !suffix &&
+      /^\s*(?:kva|kw|kv|v|w|a|amps?|hz|khz|mhz|mm|cm|m|mtrs?|metres?|meters?|sqmm|sq\.?\s*mm|kg|g|mg|ml|l|ltrs?|litres?|liters?|psi|bar|pcs|pieces|units?|trays?|days?|%)/i.test(
+        after,
+      )
+    ) {
+      continue
+    }
     const hasMoneyShape =
       /[₦#]/.test(raw) ||
       suffix === 'k' ||
@@ -708,10 +722,11 @@ export function interpretBoluCommercialTurn(input: {
   const unitSignal = /\b(each|per unit|per piece)\b|@/i.test(text)
   const serviceDescription = extractServiceDescription(text)
   const statedBasis = detectStatedBasis(text)
-  // One turn prices a list as a whole only when it has at least two columnar
-  // rows (or a columnar line whose amounts are not part of a prose sentence
-  // such as "at ₦2,500 each").
-  const listPricing = columnarLines.length >= 2
+  // One turn prices a list as a whole when it has a priced markdown table
+  // (even a single row) or at least two columnar rows (so a single prose
+  // sentence such as "at ₦2,500 each" is not treated as a multi-line table).
+  const listPricing = tableParse.rows.length >= 1 || columnarLines.length >= 2
+  const unpricedRfqTable = tableParse.unpricedRows.length > 0 && tableParse.rows.length === 0
   let newQuestion = false
 
   if (statedBasis) {
@@ -796,6 +811,17 @@ export function interpretBoluCommercialTurn(input: {
       question: `The row for ${label} does not add up: ${tableContradiction.quantity ?? '?'} × ${
         tableContradiction.unitPrice != null ? formatNaira(tableContradiction.unitPrice) : '?'
       } is not ${tableContradiction.amount != null ? formatNaira(tableContradiction.amount) : '?'}. Which figure is correct?`,
+      material: true,
+      resolved: false,
+    })
+  } else if (unpricedRfqTable) {
+    state.unpricedCandidates = tableParse.unpricedRows.map((row) => ({ ...row }))
+    newQuestion = upsertQuestion(state, {
+      id: `missing-unit-prices-${turnId}`,
+      field: 'unitPrice',
+      question: `What are the unit prices for these ${tableParse.unpricedRows.length} items (${tableParse.unpricedRows
+        .map((row) => row.description)
+        .join(', ')})?`,
       material: true,
       resolved: false,
     })

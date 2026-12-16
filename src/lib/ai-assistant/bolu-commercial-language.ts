@@ -268,8 +268,18 @@ export interface CommercialTableRow {
   amount: number
 }
 
+export interface UnpricedCommercialTableRow {
+  description: string
+  unit: string | null
+  quantity: number
+  unitPrice: null
+  amount: null
+}
+
 export interface CommercialTableParse {
   rows: CommercialTableRow[]
+  /** Unpriced RFQ rows (description, optional unit, quantity, null prices). */
+  unpricedRows: UnpricedCommercialTableRow[]
   /** Accepted row by its line index, so other parsers skip those lines. */
   rowsByLine: Map<number, CommercialTableRow>
   /** Every line belonging to a detected table (header, separator, rows). */
@@ -282,6 +292,7 @@ export interface CommercialTableParse {
 }
 
 const TABLE_QUANTITY_HEADER = /^(?:qty|quantity|qnt|q'?ty|count)$/i
+const TABLE_UNIT_HEADER = /^(?:unit|uom|unit\s*of\s*measure)$/i
 const TABLE_UNIT_PRICE_HEADER = /\b(?:unit\s*price|unit\s*cost|rate|price\s*per\s*unit)\b/i
 const TABLE_AMOUNT_HEADER = /\b(?:total|amount|line\s*total|extended|sub-?total)\b/i
 const TABLE_DESCRIPTION_HEADER = /\b(?:description|item|material|particulars|product|service)\b/i
@@ -329,11 +340,20 @@ function parseTableQuantityCell(cell: string): number | null {
 export function parseMarkdownCommercialTable(text: string): CommercialTableParse {
   const lines = String(text ?? '').split('\n')
   const rows: CommercialTableRow[] = []
+  const unpricedRows: UnpricedCommercialTableRow[] = []
   const rowsByLine = new Map<number, CommercialTableRow>()
   const lineIndexes = new Set<number>()
   const rejected: CommercialTableParse['rejected'] = []
 
-  let header: { width: number; quantity: number; unitPrice: number; amount: number; description: number } | null = null
+  let header: {
+    mode: 'priced' | 'unpriced'
+    width: number
+    quantity: number
+    unitPrice: number
+    amount: number
+    unit: number
+    description: number
+  } | null = null
 
   for (let index = 0; index < lines.length; index++) {
     const cells = splitTableRow(lines[index])
@@ -350,11 +370,23 @@ export function parseMarkdownCommercialTable(text: string): CommercialTableParse
       const quantity = cleaned.findIndex((cell) => TABLE_QUANTITY_HEADER.test(cell))
       const unitPrice = cleaned.findIndex((cell) => TABLE_UNIT_PRICE_HEADER.test(cell))
       const amount = cleaned.findIndex((cell) => TABLE_AMOUNT_HEADER.test(cell))
+      const unit = cleaned.findIndex((cell) => TABLE_UNIT_HEADER.test(cell))
       let description = cleaned.findIndex((cell) => /\bdescription\b/i.test(cell))
       if (description < 0) description = cleaned.findIndex((cell) => TABLE_DESCRIPTION_HEADER.test(cell))
       const distinct = new Set([quantity, unitPrice, amount, description])
       if (quantity >= 0 && unitPrice >= 0 && amount >= 0 && description >= 0 && distinct.size === 4) {
-        header = { width: cells.length, quantity, unitPrice, amount, description }
+        header = { mode: 'priced', width: cells.length, quantity, unitPrice, amount, unit, description }
+        lineIndexes.add(index)
+      } else if (quantity >= 0 && description >= 0 && unitPrice < 0 && amount < 0 && quantity !== description) {
+        header = {
+          mode: 'unpriced',
+          width: cells.length,
+          quantity,
+          unitPrice: -1,
+          amount: -1,
+          unit: unit !== quantity && unit !== description ? unit : -1,
+          description,
+        }
         lineIndexes.add(index)
       }
       continue
@@ -362,9 +394,15 @@ export function parseMarkdownCommercialTable(text: string): CommercialTableParse
     lineIndexes.add(index)
     if (cells.length < header.width) continue
     const quantity = parseTableQuantityCell(cells[header.quantity])
+    const description = stripTableCellMarkup(cells[header.description])
+    if (header.mode === 'unpriced') {
+      if (quantity == null || !description) continue
+      const unit = header.unit >= 0 ? stripTableCellMarkup(cells[header.unit]) || null : null
+      unpricedRows.push({ description, unit, quantity, unitPrice: null, amount: null })
+      continue
+    }
     const unitPrice = parseTableMoneyCell(cells[header.unitPrice])
     const amount = parseTableMoneyCell(cells[header.amount])
-    const description = stripTableCellMarkup(cells[header.description])
     if (quantity == null || unitPrice == null || amount == null || !description) continue
     if (Math.abs(quantity * unitPrice - amount) >= 0.005) {
       rejected.push({ description, quantity, unitPrice, amount })
@@ -375,7 +413,7 @@ export function parseMarkdownCommercialTable(text: string): CommercialTableParse
     rowsByLine.set(index, row)
   }
 
-  return { rows, rowsByLine, lineIndexes, rejected }
+  return { rows, unpricedRows, rowsByLine, lineIndexes, rejected }
 }
 
 /**
