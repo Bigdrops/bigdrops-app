@@ -29,6 +29,12 @@ import {
   type AdapterMessage,
   type ProviderDiagnostics,
 } from '../src/lib/ai-assistant/provider-adapters.js'
+import {
+  encodeBoluCompletionEvent,
+  isBoluTimeoutError,
+  parseBoluCompletionSseLine,
+  type BoluStreamCompletion,
+} from '../src/lib/ai-assistant/bolu-stream-completion.js'
 import { buildBoluSystemPrompt, isBoluDocumentOperationTurn } from '../src/lib/ai-assistant/bolu-prompt.js'
 import {
   claimEligibleConnection,
@@ -66,6 +72,29 @@ const CHAT_TEMPERATURE = 0.1
 
 function jsonError(message: string, status: number, code?: string) {
   return Response.json(code ? { error: message, code } : { error: message }, { status })
+}
+
+/**
+ * Best-effort turn deduplication for THIS server instance only. The map lives in
+ * process memory with a TTL and a size cap; it is not persisted and is not shared
+ * across Vercel/Cloudzyro instances, so it is not cross-instance idempotency.
+ */
+const TURN_DEDUP_TTL_MS = 5 * 60 * 1000
+const TURN_DEDUP_MAX_ENTRIES = 500
+const seenTurnIds = new Map<string, number>()
+
+export function claimBoluTurnId(turnId: string | null, now = Date.now()): boolean {
+  if (!turnId) return true
+  for (const [id, seenAt] of seenTurnIds) {
+    if (now - seenAt >= TURN_DEDUP_TTL_MS) seenTurnIds.delete(id)
+  }
+  if (seenTurnIds.has(turnId)) return false
+  if (seenTurnIds.size >= TURN_DEDUP_MAX_ENTRIES) {
+    const oldest = seenTurnIds.keys().next().value
+    if (oldest !== undefined) seenTurnIds.delete(oldest)
+  }
+  seenTurnIds.set(turnId, now)
+  return true
 }
 
 async function resolveUser(request: Request) {
@@ -217,7 +246,7 @@ async function logBoluUsage(params: {
  * The same pass scans the stream for provider-reported token usage. The scan is
  * a string search on bytes already in flight and adds no upstream round trip.
  */
-function wrapStreamForFirstTokenBoundary(
+export function wrapStreamForFirstTokenBoundary(
   upstreamStream: ReadableStream<Uint8Array>,
   onSuccess: () => Promise<void> | void,
   onComplete?: (
@@ -226,12 +255,18 @@ function wrapStreamForFirstTokenBoundary(
     metrics: StreamMetrics,
   ) => Promise<void> | void,
   requestStartedAt: number | null = null,
+  options: { idleTimeoutMs?: number } = {},
 ): ReadableStream<Uint8Array> {
   const reader = upstreamStream.getReader()
   const scanner = createUsageScanner()
   const decoder = new TextDecoder()
+  const idleTimeoutMs = options.idleTimeoutMs ?? 25000
   let firstChunkReceived = false
   let isClosed = false
+  let lineBuffer = ''
+  let upstreamCompletion: BoluStreamCompletion | null = null
+  let sawUpstreamDone = false
+  let truncatedByTimeout = false
 
   /** Reads the scanner once and derives the speed metrics from it. */
   const collect = (): { counts: UsageCounts | null; outputText: string; metrics: StreamMetrics } => {
@@ -251,7 +286,21 @@ function wrapStreamForFirstTokenBoundary(
     }
   }
 
-  const finalizeStream = async (controller: ReadableStreamDefaultController<Uint8Array>) => {
+  const completionForEnd = (): BoluStreamCompletion => {
+    if (truncatedByTimeout) {
+      return { status: 'incomplete', reason: 'wrapper_timeout', finishReason: null }
+    }
+    if (upstreamCompletion) return upstreamCompletion
+    if (sawUpstreamDone) {
+      return { status: 'incomplete', reason: 'unverified_finish', finishReason: null }
+    }
+    return { status: 'incomplete', reason: 'premature_eof', finishReason: null }
+  }
+
+  const finalizeStream = async (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    completion: BoluStreamCompletion,
+  ) => {
     if (isClosed) return
     isClosed = true
     try {
@@ -264,7 +313,7 @@ function wrapStreamForFirstTokenBoundary(
       const { counts, outputText, metrics } = collect()
       onComplete?.(counts, outputText, metrics)
 
-      // Send authoritative server timing event BEFORE [DONE] and stream termination
+      // Send authoritative timing, then the normalized completion state, then [DONE].
       try {
         const encoder = new TextEncoder()
         const metricsPayload = JSON.stringify({
@@ -275,6 +324,7 @@ function wrapStreamForFirstTokenBoundary(
           },
         })
         controller.enqueue(encoder.encode(`data: ${metricsPayload}\n\n`))
+        controller.enqueue(encoder.encode(encodeBoluCompletionEvent(completion)))
         controller.enqueue(encoder.encode('data: [DONE]\n\n'))
       } catch {}
     } finally {
@@ -286,48 +336,82 @@ function wrapStreamForFirstTokenBoundary(
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
+      const encoder = new TextEncoder()
+      const handleLine = (line: string): boolean => {
+        const trimmed = line.trim()
+        if (!trimmed) {
+          try {
+            controller.enqueue(encoder.encode('\n'))
+          } catch {}
+          return false
+        }
+        const completion = parseBoluCompletionSseLine(line)
+        if (completion) {
+          upstreamCompletion = completion
+          return false
+        }
+        if (trimmed === 'data: [DONE]' || trimmed === '[DONE]') {
+          sawUpstreamDone = true
+          return true
+        }
+        // Forward only content/event frames. The wrapper emits its own final
+        // completion record and [DONE] after it decides the real outcome.
+        try {
+          controller.enqueue(encoder.encode(line + '\n'))
+        } catch {}
+        return false
+      }
+
       try {
         for (;;) {
-          // Read next chunk with a 25s timeout to avoid indefinite hanging on keep-alive
+          // Read next chunk with an idle timeout after the first content chunk.
           let timeoutId: any
           const chunkPromise = reader.read()
-          const timeoutPromise = new Promise<{ done: true; value: undefined }>((resolve) => {
+          const timeoutPromise = new Promise<{ done: true; value: undefined; timedOut?: boolean }>((resolve) => {
             timeoutId = setTimeout(() => {
               if (firstChunkReceived) {
-                resolve({ done: true, value: undefined })
+                resolve({ done: true, value: undefined, timedOut: true })
               }
-            }, 25000)
+            }, idleTimeoutMs)
           })
 
-          const { done, value } = await Promise.race([chunkPromise, timeoutPromise])
+          const race = (await Promise.race([chunkPromise, timeoutPromise])) as {
+            done: boolean
+            value: Uint8Array | undefined
+            timedOut?: boolean
+          }
           clearTimeout(timeoutId)
 
-          if (done) {
-            await finalizeStream(controller)
+          if (race.timedOut) {
+            truncatedByTimeout = true
+            try {
+              await reader.cancel()
+            } catch {}
+          }
+
+          if (race.done) {
+            await finalizeStream(controller, completionForEnd())
             break
           }
 
+          const value = race.value
           if (value && value.length > 0) {
             firstChunkReceived = true
             const text = decoder.decode(value, { stream: true })
             scanner.push(text)
-
-            // OpenAI / PlaMo / SSE completion detection: close immediately on [DONE]
-            const donePos = text.indexOf('data: [DONE]') !== -1
-              ? text.indexOf('data: [DONE]')
-              : text.indexOf('[DONE]')
-
-            if (donePos !== -1) {
-              // Enqueue any leading tokens in this chunk that occurred before [DONE]
-              const preDoneText = text.slice(0, donePos).trim()
-              if (preDoneText) {
-                const encoder = new TextEncoder()
-                controller.enqueue(encoder.encode(preDoneText + '\n\n'))
+            lineBuffer += text
+            const lines = lineBuffer.split('\n')
+            lineBuffer = lines.pop() ?? ''
+            let sawDone = false
+            for (const line of lines) {
+              if (handleLine(line)) {
+                sawDone = true
+                break
               }
-              await finalizeStream(controller)
+            }
+            if (sawDone) {
+              await finalizeStream(controller, completionForEnd())
               break
-            } else {
-              controller.enqueue(value)
             }
           }
         }
@@ -340,9 +424,19 @@ function wrapStreamForFirstTokenBoundary(
             await Promise.resolve(onComplete(counts, outputText, metrics)).catch(() => {})
           }
         } finally {
-          try {
-            controller.error(err)
-          } catch {}
+          const completion: BoluStreamCompletion = isBoluTimeoutError(err)
+            ? { status: 'incomplete', reason: 'upstream_timeout', finishReason: null }
+            : { status: 'failed', reason: 'provider_error', finishReason: null }
+          if (!isClosed) {
+            isClosed = true
+            try {
+              controller.enqueue(encoder.encode(encodeBoluCompletionEvent(completion)))
+              controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+            } catch {}
+            try {
+              controller.close()
+            } catch {}
+          }
         }
       } finally {
         try {
@@ -351,6 +445,7 @@ function wrapStreamForFirstTokenBoundary(
       }
     },
     async cancel() {
+      isClosed = true
       try {
         await reader.cancel()
       } catch {}
@@ -375,7 +470,12 @@ function mockResponse(messages: BoluProviderMessage[]): Response {
 
   const fixture = DETERMINISTIC_FIXTURES[scenario]
   const text = fixture ? fixture.text : 'Bolu mock mode response.'
-  const sseBody = `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`
+  const completionFrame = encodeBoluCompletionEvent({
+    status: 'complete',
+    reason: 'finish_signal',
+    finishReason: 'stop',
+  })
+  const sseBody = `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] })}\n\n${completionFrame}data: [DONE]\n\n`
   return new Response(sseBody, {
     status: 200,
     headers: {
@@ -395,6 +495,7 @@ export async function POST(request: Request): Promise<Response> {
   let payload: {
     messages?: unknown
     contextFacts?: unknown
+    turnId?: unknown
     connectionId?: unknown
     modelId?: unknown
     tenantId?: unknown
@@ -404,6 +505,16 @@ export async function POST(request: Request): Promise<Response> {
     payload = await request.json()
   } catch {
     return jsonError('Invalid request body.', 400)
+  }
+
+  const turnId =
+    typeof payload.turnId === 'string' && payload.turnId.trim() ? payload.turnId.trim().slice(0, 120) : null
+  if (!claimBoluTurnId(turnId)) {
+    return jsonError(
+      'This turn has already been submitted. Wait for its reply before sending it again.',
+      409,
+      'DUPLICATE_TURN',
+    )
   }
 
   const explicitConnectionId =
@@ -437,6 +548,7 @@ export async function POST(request: Request): Promise<Response> {
   const systemPrompt = buildBoluSystemPrompt({
     contextFacts: validation.contextFacts,
     documentOperation,
+    runtimeDate: new Date().toISOString().slice(0, 10),
   })
 
   const messages: AdapterMessage[] = [

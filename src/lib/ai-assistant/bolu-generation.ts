@@ -18,7 +18,7 @@ import type { Dispatch, MutableRefObject, SetStateAction } from 'react'
 import { supabase } from '@/supabase'
 import type { TenantClient } from '@/lib/tenantClient'
 import { sendBoluProviderRequest } from './bolu-transport'
-import { ModelUnavailableError } from './bolu-transport-errors'
+import { BoluIncompleteResponseError, ModelUnavailableError } from './bolu-transport-errors'
 import type { CandidateAlternative } from './routing/bolu-alternative-discovery'
 import { buildProviderMessages, classifyBoluFactFailure, formatBoluFactFailure } from './bolu-formatting'
 import type { BoluProposal } from './bolu-operations'
@@ -313,6 +313,12 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
         refs.flushTimer.current = null
       }
 
+      // Defence in depth: an explicit non-complete completion record is never
+      // saved as a completed answer, even if the transport returned it.
+      if (response.completion && response.completion.status !== 'complete') {
+        throw new BoluIncompleteResponseError(response.completion)
+      }
+
       finalText = response.text.replace(/—/g, ' - ').replace(/–/g, '-')
       state.setStreamingContent('')
       state.setIsStreaming(false)
@@ -457,14 +463,19 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
 
     const partial = refs.streamingBuffer.current.trim()
     const errorMsg = err instanceof Error ? err.message : 'Inference request failed.'
+    const incompleteResponse = err instanceof BoluIncompleteResponseError
     state.setError(errorMsg)
 
     // PRESERVE partial streamed text on non-abort errors as readable assistant prose.
     // Keep error details in metadata rather than corrupting the assistant text with brackets.
     const hasPartial = Boolean(partial)
     const finalContent = hasPartial ? partial : `Bolu could not complete this request: ${errorMsg}`
+    const completionMetadata = {
+      ...(hasPartial ? { isInterrupted: true } : {}),
+      ...(incompleteResponse ? { responseIncomplete: true } : {}),
+    }
 
-    await persistAssistantTurnStatus(finalContent, 'failed', errorMsg, { isInterrupted: hasPartial })
+    await persistAssistantTurnStatus(finalContent, 'failed', errorMsg, completionMetadata)
     state.setMessages((prev) =>
       prev.map((m) =>
         m.id === tempAssistantId
@@ -472,7 +483,7 @@ export async function runBoluGeneration(options: BoluGenerationOptions): Promise
               ...m,
               content: finalContent,
               status: 'failed',
-              metadata: { ...(m.metadata ?? {}), error: errorMsg, isInterrupted: hasPartial },
+              metadata: { ...(m.metadata ?? {}), error: errorMsg, ...completionMetadata },
             }
           : m,
       ),

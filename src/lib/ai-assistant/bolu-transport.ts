@@ -1,7 +1,7 @@
 import type { BoluProviderMessage } from './bolu-provider'
 import { createSseParserState, feedSseChunk, flushSseBuffer } from './protocol'
 import type { CandidateAlternative } from './routing/bolu-alternative-discovery'
-import { ModelUnavailableError } from './bolu-transport-errors'
+import { BoluIncompleteResponseError, ModelUnavailableError } from './bolu-transport-errors'
 import { getBoluAccessToken, refreshBoluSessionOnce } from './bolu-session-refresh'
 
 export interface BoluTimingMetrics {
@@ -29,18 +29,21 @@ export async function sendBoluProviderRequest(params: {
   resolvedConnectionId: string | null
   resolvedModel: string | null
   isFallback: boolean
+  completion?: import('./bolu-stream-completion').BoluStreamCompletion
   metrics?: BoluTimingMetrics
 }> {
   const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
   const apiBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '')
   const url = `${apiBase}/api/bolu-chat`
 
-  // The body is built once. A 401 retry reuses it, so the same turn and its
+  // The body is built once. A 401 retry reuses it, so the same turn id and its
   // single user message are sent again instead of a new one being appended.
-  // A network drop is never auto-retried: the backend has no turnId dedup,
-  // so a replay could duplicate a document mutation. The manual Retry button
-  // handles that case in the UI.
+  // Backend turnId dedup is best-effort and per instance, so a network drop is
+  // still never auto-retried: a replay could duplicate a document mutation.
+  // The manual Retry button handles that case in the UI with a fresh turn id.
+  const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
   const body = JSON.stringify({
+    turnId,
     messages: params.messages,
     contextFacts: params.contextFacts ?? '',
     connectionId: params.connectionId ?? undefined,
@@ -132,6 +135,15 @@ export async function sendBoluProviderRequest(params: {
   const text = parserState.text
   if (!text.trim()) throw new Error('Bolu returned an empty response.')
 
+  // [DONE] alone, a missing completion record, or an interrupted server stream
+  // is never a successful completion. The caller preserves the partial text.
+  const completion = parserState.completion
+  if (!completion || completion.status !== 'complete') {
+    throw new BoluIncompleteResponseError(
+      completion ?? { status: 'incomplete', reason: 'unverified_finish', finishReason: null },
+    )
+  }
+
   const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
   const fallbackDurationMs = Math.max(1, Math.round(endMs - startMs))
   const metrics: BoluTimingMetrics = parserState.serverMetrics
@@ -150,5 +162,5 @@ export async function sendBoluProviderRequest(params: {
         source: 'client_fallback',
       }
 
-  return { text, resolvedConnectionId, resolvedModel, isFallback, metrics }
+  return { text, resolvedConnectionId, resolvedModel, isFallback, completion, metrics }
 }

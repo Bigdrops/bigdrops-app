@@ -3,7 +3,7 @@
  *
  * Mocks the Supabase session store and fetch. Covers the shared single-flight
  * refresh, the skip-retry case when refresh fails, and the absence of a
- * network auto-retry (the backend has no turnId deduplication).
+ * network auto-retry (backend turnId dedup is best-effort, per instance).
  */
 
 import { describe, expect, it, mock, beforeEach, afterAll } from 'bun:test'
@@ -42,6 +42,7 @@ mock.module('@/supabase', () => ({
 function sseResponse(text: string): Response {
   const payload =
     `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n` +
+    `data: ${JSON.stringify({ bolu_completion: { status: 'complete', reason: 'finish_signal', finishReason: 'stop', protocol: 'openai' } })}\n\n` +
     'data: [DONE]\n\n'
   return new Response(payload, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
 }
@@ -108,6 +109,8 @@ describe('Bolu fresh token and bounded 401 retry', () => {
     expect(refreshCalls).toBe(1)
     expect(fetchCalls).toHaveLength(2)
     expect(requestBody(fetchCalls[0].init)).toEqual(requestBody(fetchCalls[1].init))
+    expect(typeof requestBody(fetchCalls[0].init).turnId).toBe('string')
+    expect(requestBody(fetchCalls[1].init).turnId).toBe(requestBody(fetchCalls[0].init).turnId)
     expect(requestBody(fetchCalls[1].init).conversationId).toBe('conv-turn-401')
     expect(authHeader(fetchCalls[0].init)).toBe('Bearer tok-a')
     expect(authHeader(fetchCalls[1].init)).toBe('Bearer tok-b')
@@ -202,6 +205,7 @@ describe('Bolu fresh token and bounded 401 retry', () => {
 
     expect(fetchCalls).toHaveLength(2)
     expect(fetchCalls.map((call) => authHeader(call.init))).toEqual(['Bearer tok-1', 'Bearer tok-2'])
+    expect(requestBody(fetchCalls[0].init).turnId).not.toBe(requestBody(fetchCalls[1].init).turnId)
   })
 
   it('provider-config retries once on 401 with a refreshed shared token', async () => {

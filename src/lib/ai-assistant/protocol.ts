@@ -3,6 +3,11 @@
  * load this file without a browser or a native shell.
  */
 
+import {
+  parseBoluCompletionSseLine,
+  type BoluStreamCompletion,
+} from './bolu-stream-completion'
+
 export type ChatRole = 'user' | 'assistant'
 
 export type ChatMessage = {
@@ -98,6 +103,8 @@ export interface SseParserState {
   buffer: string
   text: string
   serverMetrics: SseServerMetrics | null
+  /** Normalized completion signal from the server, or null when none arrived. */
+  completion: BoluStreamCompletion | null
   isDone: boolean
 }
 
@@ -106,6 +113,7 @@ export function createSseParserState(): SseParserState {
     buffer: '',
     text: '',
     serverMetrics: null,
+    completion: null,
     isDone: false,
   }
 }
@@ -127,6 +135,12 @@ export function feedSseChunk(
   for (const line of lines) {
     const trimmed = line.trim()
     if (!trimmed) continue
+
+    const completion = parseBoluCompletionSseLine(line)
+    if (completion) {
+      state.completion = completion
+      continue
+    }
 
     if (trimmed === 'data: [DONE]' || trimmed === '[DONE]') {
       state.isDone = true
@@ -161,6 +175,12 @@ export function flushSseBuffer(
   const trimmed = line.trim()
   if (!trimmed || trimmed === 'data: [DONE]' || trimmed === '[DONE]') {
     state.isDone = true
+    return
+  }
+
+  const completion = parseBoluCompletionSseLine(line)
+  if (completion) {
+    state.completion = completion
     return
   }
 

@@ -11,6 +11,12 @@
 import type { ProviderAuthScheme, ProviderProtocol } from './provider-catalog.js'
 import { safeProviderFetch } from './provider-security.js'
 import { readProviderErrorBody } from './protocol.js'
+import {
+  encodeBoluCompletionEvent,
+  isBoluTimeoutError,
+  normalizeProviderFinishReason,
+  type BoluStreamCompletion,
+} from './bolu-stream-completion.js'
 
 export type AdapterConfig = {
   providerId: string
@@ -375,27 +381,146 @@ function openAiDeltaEvent(text: string): string {
   return `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
 }
 
-function bufferedToSse(text: string, usage?: unknown): Response {
+function bufferedToSse(text: string, usage?: unknown, finishReason?: string | null): Response {
   const delta = openAiDeltaEvent(text)
+  const completion: BoluStreamCompletion = {
+    status: 'complete',
+    reason: 'finish_signal',
+    finishReason: finishReason || 'complete_json',
+  }
+  const completionFrame = encodeBoluCompletionEvent(completion)
   // Preserve the provider's usage block so the caller can account for the
   // request even when the provider answered without streaming.
   if (usage && typeof usage === 'object') {
     const payload = JSON.parse(delta.slice('data: '.length).trim()) as Record<string, unknown>
     payload.usage = usage
-    return sseResponse(`data: ${JSON.stringify(payload)}\n\ndata: [DONE]\n\n`)
+    return sseResponse(`data: ${JSON.stringify(payload)}\n\n${completionFrame}data: [DONE]\n\n`)
   }
-  return sseResponse(`${delta}data: [DONE]\n\n`)
+  return sseResponse(`${delta}${completionFrame}data: [DONE]\n\n`)
 }
 
-/** Translates an Anthropic SSE stream into OpenAI-style delta events. */
-function transformAnthropicStream(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+/**
+ * Normalizes a provider SSE stream (OpenAI or Anthropic) to OpenAI-style delta
+ * events plus one final normalized completion event. The provider's own`[DONE]`
+ * is withheld so a premature EOF or missing finish reason cannot look clean.
+ */
+function transformProviderStream(
+  body: ReadableStream<Uint8Array>,
+  protocol: 'openai' | 'anthropic',
+): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ''
+  let finishReason: string | null = null
+  let sawDone = false
+  let sawMessageStop = false
+  let explicitError = false
+  let finished = false
+
+  const emitCompletion = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    override?: BoluStreamCompletion,
+  ) => {
+    if (finished) return
+    finished = true
+    let completion: BoluStreamCompletion
+    if (override) {
+      completion = override
+    } else if (explicitError) {
+      completion = { status: 'failed', reason: 'provider_error', finishReason: null, protocol }
+    } else if (finishReason) {
+      completion = normalizeProviderFinishReason(protocol, finishReason)
+    } else if (protocol === 'anthropic') {
+      completion = {
+        status: 'incomplete',
+        reason: sawMessageStop ? 'transform_ended_without_finish' : 'premature_eof',
+        finishReason: null,
+        protocol,
+      }
+    } else {
+      completion = {
+        status: 'incomplete',
+        reason: sawDone ? 'unverified_finish' : 'premature_eof',
+        finishReason: null,
+        protocol,
+      }
+    }
+    try {
+      controller.enqueue(encoder.encode(encodeBoluCompletionEvent(completion)))
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+    } catch {}
+  }
+
+  const processAnthropicLine = (
+    line: string,
+    controller: ReadableStreamDefaultController<Uint8Array>,
+  ) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) return
+    const payload = trimmed.slice(5).trim()
+    if (!payload || payload === '[DONE]') return
+    try {
+      const event = JSON.parse(payload) as Record<string, unknown>
+      const type = event.type
+      if (type === 'content_block_delta') {
+        const delta = event.delta as Record<string, unknown> | undefined
+        const text = delta?.text
+        if (typeof text === 'string' && text.length > 0) {
+          controller.enqueue(encoder.encode(openAiDeltaEvent(text)))
+        }
+      } else if (type === 'message_delta') {
+        const delta = event.delta as Record<string, unknown> | undefined
+        const stop = delta?.stop_reason ?? event.stop_reason
+        if (typeof stop === 'string' && stop) finishReason = stop
+      } else if (type === 'message_stop') {
+        sawMessageStop = true
+      } else if (type === 'error') {
+        explicitError = true
+      }
+    } catch {
+      // Ignore malformed event lines.
+    }
+  }
+
+  const processOpenAiLine = (
+    line: string,
+    controller: ReadableStreamDefaultController<Uint8Array>,
+  ) => {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('data:')) {
+      const payload = trimmed.slice(5).trim()
+      if (payload === '[DONE]') {
+        sawDone = true
+        return
+      }
+      if (payload) {
+        try {
+          const event = JSON.parse(payload) as Record<string, unknown>
+          if (event && typeof event === 'object') {
+            if (event.error) explicitError = true
+            const choices = Array.isArray(event.choices) ? (event.choices as Array<Record<string, unknown>>) : []
+            for (const choice of choices) {
+              const finished = choice && typeof choice === 'object' ? choice.finish_reason : null
+              if (typeof finished === 'string' && finished) finishReason = finished
+            }
+          }
+        } catch {
+          // Forward malformed provider frames unchanged; completion stays unverified.
+        }
+      }
+    }
+    try {
+      controller.enqueue(encoder.encode(line + '\n'))
+    } catch {}
+  }
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       const reader = body.getReader()
+      const processLine = (line: string) => {
+        if (protocol === 'anthropic') processAnthropicLine(line, controller)
+        else processOpenAiLine(line, controller)
+      }
       try {
         for (;;) {
           const { done, value } = await reader.read()
@@ -403,32 +528,23 @@ function transformAnthropicStream(body: ReadableStream<Uint8Array>): ReadableStr
           buffer += decoder.decode(value, { stream: true })
           const lines = buffer.split('\n')
           buffer = lines.pop() ?? ''
-          for (const line of lines) {
-            const trimmed = line.trim()
-            if (!trimmed.startsWith('data:')) continue
-            const payload = trimmed.slice(5).trim()
-            if (!payload || payload === '[DONE]') continue
-            try {
-              const event = JSON.parse(payload) as Record<string, unknown>
-              const type = event.type
-              if (type === 'content_block_delta') {
-                const delta = event.delta as Record<string, unknown> | undefined
-                const text = delta?.text
-                if (typeof text === 'string' && text.length > 0) {
-                  controller.enqueue(encoder.encode(openAiDeltaEvent(text)))
-                }
-              } else if (type === 'message_stop') {
-                controller.enqueue(encoder.encode('data: [DONE]\n\n'))
-              }
-            } catch {
-              // Ignore malformed event lines.
-            }
-          }
+          for (const line of lines) processLine(line)
         }
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+        buffer += decoder.decode()
+        if (buffer) {
+          processLine(buffer)
+          buffer = ''
+        }
+        emitCompletion(controller)
         controller.close()
       } catch (err) {
-        controller.error(err)
+        const override: BoluStreamCompletion = isBoluTimeoutError(err)
+          ? { status: 'incomplete', reason: 'upstream_timeout', finishReason: null, protocol }
+          : { status: 'failed', reason: 'provider_error', finishReason: null, protocol }
+        emitCompletion(controller, override)
+        try {
+          controller.close()
+        } catch {}
       } finally {
         reader.releaseLock()
       }
@@ -501,10 +617,11 @@ export async function streamAdapterChat(
         },
       }
     }
-    if (config.protocol === 'anthropic') {
-      return { ok: true, response: sseResponse(transformAnthropicStream(res.body)), requestStartedAt: started }
+    return {
+      ok: true,
+      response: sseResponse(transformProviderStream(res.body, config.protocol)),
+      requestStartedAt: started,
     }
-    return { ok: true, response: sseResponse(res.body), requestStartedAt: started }
   }
 
   if (contentType.includes('application/json')) {
@@ -514,12 +631,14 @@ export async function streamAdapterChat(
       if (config.protocol === 'anthropic') {
         const content = Array.isArray(data.content) ? (data.content as Array<Record<string, unknown>>) : []
         const out = content.map((block) => (typeof block.text === 'string' ? block.text : '')).join('')
-        return { ok: true, response: bufferedToSse(out), requestStartedAt: started }
+        const stopReason = typeof data.stop_reason === 'string' ? data.stop_reason : null
+        return { ok: true, response: bufferedToSse(out, undefined, stopReason), requestStartedAt: started }
       }
       const choices = Array.isArray(data.choices) ? (data.choices as Array<Record<string, unknown>>) : []
       const message = choices[0]?.message as Record<string, unknown> | undefined
       const out = typeof message?.content === 'string' ? message.content : ''
-      return { ok: true, response: bufferedToSse(out, data.usage), requestStartedAt: started }
+      const finishReason = typeof choices[0]?.finish_reason === 'string' ? (choices[0].finish_reason as string) : null
+      return { ok: true, response: bufferedToSse(out, data.usage, finishReason), requestStartedAt: started }
     } catch {
       return {
         ok: false,
