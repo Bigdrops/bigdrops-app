@@ -19,6 +19,7 @@
  * curl/gh/git and passes observed values in. `loadChangelogAtSha` is the one
  * read-only git helper and accepts an injected reader for fixtures.
  */
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, resolve as resolvePath } from 'node:path'
@@ -102,7 +103,6 @@ export function validateReleaseNotes(notes, { ids = null } = {}) {
   if (isLegacyPlaceholder(notes)) return { ok: false, reason: 'release notes contain only generic placeholder' }
   if (ids !== null) {
     if (!Array.isArray(ids)) return { ok: false, reason: 'consumed entry ids is not an array' }
-    if (ids.length === 0) return { ok: false, reason: 'consumed entry ids is empty' }
   }
 
   const rawLines = String(notes)
@@ -144,6 +144,112 @@ export function stripIdComments(text) {
 
 export function hashNotes(text) {
   return createHash('sha256').update(String(text ?? '')).digest('hex')
+}
+
+export const DEFAULT_FALLBACK_RELEASE_NOTE = '- Bug fixes and stability improvements'
+
+const USER_FACING_COMMIT_PATTERN = /^(?:[^\p{L}\p{N}]*\s*)?(feat|fix|perf)(?:\([^)]+\))?!?:\s*(.+)$/iu
+
+/**
+ * Resolve the most recent prior release's build SHA from a ledger or record,
+ * respecting `beforeVersionCode` so retries compare against the same baseline.
+ */
+export function findPreviousBuildSha(recordText, { beforeVersionCode = null } = {}) {
+  if (!recordText || !String(recordText).trim()) return null
+  let parsed
+  try {
+    parsed = JSON.parse(String(recordText))
+  } catch {
+    return null
+  }
+  const list = Array.isArray(parsed?.releases) ? parsed.releases : [parsed]
+  let best = null
+  for (const record of list) {
+    if (!record || typeof record !== 'object') continue
+    const vc = Number(record.versionCode)
+    if (beforeVersionCode !== null && Number.isFinite(vc) && vc >= Number(beforeVersionCode)) continue
+    const sha = record.buildSha ?? record.sha ?? null
+    if (!sha || !FULL_SHA_PATTERN.test(String(sha))) continue
+    if (!best || (Number.isFinite(vc) && vc >= best.versionCode)) {
+      best = { versionCode: Number.isFinite(vc) ? vc : -1, sha: String(sha) }
+    }
+  }
+  return best ? best.sha : null
+}
+
+/**
+ * Collect commit subject lines in `prevBuildSha..buildSha`. Degrades to `[]`
+ * if either SHA is absent, identical, or unreachable in a shallow clone.
+ */
+export function collectCommitRangeSubjects(prevBuildSha, buildSha, { cwd } = {}) {
+  if (!prevBuildSha || !buildSha || prevBuildSha === buildSha) return []
+  if (!FULL_SHA_PATTERN.test(String(prevBuildSha)) || !FULL_SHA_PATTERN.test(String(buildSha))) return []
+  try {
+    const raw = execFileSync(
+      'git',
+      ['log', '--format=%s', `${prevBuildSha}..${buildSha}`],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    return String(raw).split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Convert a Conventional Commit subject (`feat`, `fix`, `perf`) into a clean
+ * user-facing bullet, returning null if internal or failing quality checks.
+ */
+export function formatCommitSubjectAsNote(subject) {
+  const match = String(subject ?? '').trim().match(USER_FACING_COMMIT_PATTERN)
+  if (!match) return null
+  const rawDescription = match[2].trim()
+  if (!rawDescription) return null
+  const cleaned = rawDescription.charAt(0).toUpperCase() + rawDescription.slice(1)
+  if (!evaluateChangelogEntryQuality(cleaned).ok) return null
+  return `- ${cleaned}`
+}
+
+/**
+ * Tier 2 (git commit fallback) and Tier 3 (deterministic maintenance fallback),
+ * plus optional manual override notes. Always returns non-empty notes and hash.
+ */
+export function buildFallbackReleaseNotes({
+  prevBuildSha = null,
+  buildSha = null,
+  cwd,
+  readCommitSubjects,
+  overrideNotes = null,
+} = {}) {
+  if (overrideNotes && !blank(overrideNotes)) {
+    const notes = stripIdComments(String(overrideNotes)).trim()
+    if (notes) {
+      return { notes, notesHash: hashNotes(notes), tier: 'override' }
+    }
+  }
+
+  const reader = readCommitSubjects || collectCommitRangeSubjects
+  const subjects = reader(prevBuildSha, buildSha, { cwd })
+  const seen = new Set()
+  const bullets = []
+  for (const subject of subjects) {
+    const bullet = formatCommitSubjectAsNote(subject)
+    if (!bullet || seen.has(bullet)) continue
+    seen.add(bullet)
+    bullets.push(bullet)
+    if (bullets.length >= 15) break
+  }
+
+  if (bullets.length > 0) {
+    const notes = bullets.join('\n')
+    return { notes, notesHash: hashNotes(notes), tier: 'commits' }
+  }
+
+  return {
+    notes: DEFAULT_FALLBACK_RELEASE_NOTE,
+    notesHash: hashNotes(DEFAULT_FALLBACK_RELEASE_NOTE),
+    tier: 'maintenance',
+  }
 }
 
 /**
@@ -831,9 +937,23 @@ export function main(argv = process.argv.slice(2)) {
       if (!headPath && !allowMissing && blank(ledgerText)) {
         throw new Error('consumed ledger is missing; pass --allow-missing-ledger only for a first release')
       }
-      const result = sha
+      const overridePath = flag('override-notes-file')
+      const overrideNotes = overridePath && existsSync(abs(overridePath))
+        ? read(abs(overridePath))
+        : flag('override-notes')
+      let result = sha
         ? buildReleaseNotesForSha({ buildSha: sha, consumedIds: consumed, cwd: root })
         : buildReleaseNotes(read(abs(headPath)), consumed)
+      if ((overrideNotes && !blank(overrideNotes)) || result.ids.length === 0) {
+        const prevBuildSha = findPreviousBuildSha(ledgerText, { beforeVersionCode })
+        const fallback = buildFallbackReleaseNotes({
+          prevBuildSha,
+          buildSha: sha,
+          cwd: root,
+          overrideNotes,
+        })
+        result = { ...result, ids: [], notes: fallback.notes, notesHash: fallback.notesHash }
+      }
       const outPath = flag('out')
       if (outPath) write(abs(outPath), result.notes)
       const idsPath = flag('ids-out')

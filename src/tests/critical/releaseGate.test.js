@@ -26,6 +26,10 @@ import {
   isLegacyPreLedgerRelease,
   isLegacyPlaceholder,
   validateReleaseNotes,
+  DEFAULT_FALLBACK_RELEASE_NOTE,
+  findPreviousBuildSha,
+  formatCommitSubjectAsNote,
+  buildFallbackReleaseNotes,
   loadLedger,
   mergeLedger,
   RECORD_SCHEMA,
@@ -867,7 +871,12 @@ test('CLI validate-notes --file enforces validation gate and exit codes', () => 
 
 test('validateReleaseNotes validates consistency between notes and eligible IDs', () => {
   assert.deepEqual(validateReleaseNotes('- Fix: user invoice bug', { ids: ['id-1'] }), { ok: true, reason: null })
-  assert.deepEqual(validateReleaseNotes('- Fix: user invoice bug', { ids: [] }), { ok: false, reason: 'consumed entry ids is empty' })
+  assert.deepEqual(validateReleaseNotes('- Fix: user invoice bug', { ids: [] }), { ok: true, reason: null })
+  assert.deepEqual(validateReleaseNotes(DEFAULT_FALLBACK_RELEASE_NOTE, { ids: [] }), { ok: true, reason: null })
+  assert.deepEqual(validateReleaseNotes('BOURXE v1.0.29 (build 1029) maintenance and performance update.', { ids: [] }), {
+    ok: false,
+    reason: 'release notes contain only generic placeholder',
+  })
   assert.deepEqual(validateReleaseNotes('- Fix: user invoice bug', { ids: 'not-an-array' }), { ok: false, reason: 'consumed entry ids is not an array' })
   assert.deepEqual(validateReleaseNotes('', { ids: ['id-1'] }), { ok: false, reason: 'release notes are empty' })
   assert.deepEqual(validateReleaseNotes('BOURXE v1.0.29 (build 1029) maintenance and performance update.', { ids: ['id-1'] }), {
@@ -890,19 +899,13 @@ test('CLI validate-notes --file and --ids enforces fail-closed exit behavior', (
     assert.equal(parsed.ok, true)
     assert.equal(parsed.reason, null)
 
-    // Valid notes + empty IDs -> exit 1
+    // Valid fallback notes + empty IDs -> exit 0
     const emptyIds = join(dir, 'empty-ids.json')
     writeFileSync(emptyIds, JSON.stringify([]), 'utf8')
-    assert.throws(
-      () => execFileSync(process.execPath, ['scripts/release/releaseGate.mjs', 'validate-notes', '--file', validNotes, '--ids', emptyIds], { encoding: 'utf8' }),
-      (err) => {
-        assert.equal(err.status, 1)
-        const res = JSON.parse(err.stdout.trim())
-        assert.equal(res.ok, false)
-        assert.equal(res.reason, 'consumed entry ids is empty')
-        return true
-      }
-    )
+    const emptyIdsOut = execFileSync(process.execPath, ['scripts/release/releaseGate.mjs', 'validate-notes', '--file', validNotes, '--ids', emptyIds], { encoding: 'utf8' })
+    const emptyIdsParsed = JSON.parse(emptyIdsOut.trim())
+    assert.equal(emptyIdsParsed.ok, true)
+    assert.equal(emptyIdsParsed.reason, null)
 
     // Valid notes + malformed IDs -> exit 1
     const malformedIds = join(dir, 'malformed-ids.json')
@@ -1137,11 +1140,10 @@ test('build-android-test-release.yml enforces fail-closed release-notes validati
   assert.ok(jdkStepIdx < assembleIdx, 'JDK setup must precede assembleRelease')
 
   const notesBlock = content.slice(notesStepIdx, jdkStepIdx)
-  assert.match(notesBlock, /\[ "\$ENTRY_COUNT" -eq 0 \]/, 'Must reject zero eligible entries')
+  assert.doesNotMatch(notesBlock, /\[ "\$ENTRY_COUNT" -eq 0 \]/, 'Must not abort APK build on zero curated entries')
   assert.match(notesBlock, /ENTRY_COUNT is non-numeric or malformed/, 'Must validate ENTRY_COUNT format')
   assert.match(notesBlock, /\[ ! -s "\$NOTES_FILE" \] \|\| \[ -z "\$\(tr -d '\[:space:\]' < "\$NOTES_FILE"\)" \]/, 'Must reject empty or whitespace notes')
   assert.match(notesBlock, /bun scripts\/release\/releaseGate\.mjs validate-notes --file "\$NOTES_FILE" --ids "\$IDS_FILE"/, 'Must invoke validate-notes on exact NOTES_FILE with IDS_FILE')
-  assert.match(notesBlock, /::error::Release notes validation failed: zero eligible changelog entries found/, 'Must emit GitHub Actions error on zero entries')
   assert.match(notesBlock, /::error::Release notes validation failed: generated release notes file is empty or whitespace-only/, 'Must emit GitHub Actions error on empty notes')
   assert.match(notesBlock, /::error::Release notes validation failed: notes contain generic placeholder content/, 'Must emit GitHub Actions error on placeholder notes')
 })
@@ -1670,5 +1672,137 @@ fi
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// ---------------------------------------------------------------------------
+// 3-tier release notes fallback (ENTRY_COUNT=0 resilience)
+// ---------------------------------------------------------------------------
+
+test('formatCommitSubjectAsNote converts user-facing Conventional Commits and filters internal noise', () => {
+  assert.equal(
+    formatCommitSubjectAsNote('✨ feat(document-peek): wire peek sheet into dashboard recent docs'),
+    '- Wire peek sheet into dashboard recent docs',
+  )
+  assert.equal(
+    formatCommitSubjectAsNote('fix(ui): stop touch from pausing toasts'),
+    '- Stop touch from pausing toasts',
+  )
+  assert.equal(formatCommitSubjectAsNote('perf: reduce invoice list render cost'), '- Reduce invoice list render cost')
+  assert.equal(formatCommitSubjectAsNote('chore(config): update tsconfig.json'), null)
+  assert.equal(formatCommitSubjectAsNote('docs: update README.md'), null)
+  assert.equal(formatCommitSubjectAsNote('fix(invoice): repair ViewInvoice.tsx modal'), null)
+  assert.equal(formatCommitSubjectAsNote('feat: prototype new layout'), null)
+})
+
+test('buildFallbackReleaseNotes implements Tier 2 commits, Tier 3 maintenance, and override notes', () => {
+  const tier2 = buildFallbackReleaseNotes({
+    prevBuildSha: 'a'.repeat(40),
+    buildSha: 'b'.repeat(40),
+    readCommitSubjects: () => [
+      '📝 docs(bolu-chat): add failure investigation reports',
+      '✨ feat(query): keep list filters across navigation',
+      '🐛 fix(ui): stop touch from pausing toasts',
+      '🐛 fix(ui): stop touch from pausing toasts',
+    ],
+  })
+  assert.equal(tier2.tier, 'commits')
+  assert.equal(tier2.notes, '- Keep list filters across navigation\n- Stop touch from pausing toasts')
+  assert.equal(tier2.notesHash, hashNotes(tier2.notes))
+  assert.deepEqual(validateReleaseNotes(tier2.notes, { ids: [] }), { ok: true, reason: null })
+
+  const tier3 = buildFallbackReleaseNotes({
+    prevBuildSha: 'a'.repeat(40),
+    buildSha: 'b'.repeat(40),
+    readCommitSubjects: () => ['chore: bump lockfile'],
+  })
+  assert.equal(tier3.tier, 'maintenance')
+  assert.equal(tier3.notes, DEFAULT_FALLBACK_RELEASE_NOTE)
+  assert.equal(tier3.notesHash, hashNotes(DEFAULT_FALLBACK_RELEASE_NOTE))
+  assert.deepEqual(validateReleaseNotes(tier3.notes, { ids: [] }), { ok: true, reason: null })
+
+  const override = buildFallbackReleaseNotes({
+    overrideNotes: `<!-- id: ${A} -->\n- Faster offline invoice sync`,
+    readCommitSubjects: () => ['feat: ignored when override is set'],
+  })
+  assert.equal(override.tier, 'override')
+  assert.equal(override.notes, '- Faster offline invoice sync')
+  assert.equal(override.notesHash, hashNotes('- Faster offline invoice sync'))
+})
+
+test('findPreviousBuildSha respects beforeVersionCode and selects latest prior release', () => {
+  const prevSha = '1'.repeat(40)
+  const retrySha = '2'.repeat(40)
+  const ledger = JSON.stringify({
+    schema: RECORD_SCHEMA,
+    releases: [
+      record({ versionCode: 1035, sha: '0'.repeat(40) }),
+      record({ versionCode: 1036, sha: prevSha }),
+      record({ versionCode: 1037, sha: retrySha }),
+    ],
+  })
+  assert.equal(findPreviousBuildSha(ledger, { beforeVersionCode: 1037 }), prevSha)
+  assert.equal(findPreviousBuildSha(ledger, { beforeVersionCode: 1035 }), null)
+})
+
+test('CLI build-notes produces deterministic fallback notesHash when ENTRY_COUNT=0 and works with createConsumedRecord', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-gate-fallback-'))
+  try {
+    const headChangelog = join(dir, 'CHANGELOG.md')
+    writeFileSync(headChangelog, doc(entry(A, 'Already shipped feature')), 'utf8')
+    const ledgerFile = join(dir, 'consumed-ids.json')
+    writeFileSync(ledgerFile, JSON.stringify({
+      schema: RECORD_SCHEMA,
+      releases: [record({ versionCode: 1036, sha: SHA, ids: [A] })],
+    }), 'utf8')
+
+    const notesOut1 = join(dir, 'notes1.txt')
+    const idsOut1 = join(dir, 'ids1.json')
+    const notesOut2 = join(dir, 'notes2.txt')
+    const idsOut2 = join(dir, 'ids2.json')
+
+    const stdout1 = execFileSync(process.execPath, [
+      'scripts/release/releaseGate.mjs', 'build-notes',
+      '--head', headChangelog,
+      '--ledger', ledgerFile,
+      '--before-version-code', '1037',
+      '--out', notesOut1,
+      '--ids-out', idsOut1,
+    ], { encoding: 'utf8' })
+    const stdout2 = execFileSync(process.execPath, [
+      'scripts/release/releaseGate.mjs', 'build-notes',
+      '--head', headChangelog,
+      '--ledger', ledgerFile,
+      '--before-version-code', '1037',
+      '--out', notesOut2,
+      '--ids-out', idsOut2,
+    ], { encoding: 'utf8' })
+
+    const meta1 = JSON.parse(stdout1.trim())
+    const meta2 = JSON.parse(stdout2.trim())
+    assert.deepEqual(meta1.ids, [])
+    assert.equal(meta1.notesHash, meta2.notesHash)
+    assert.equal(readFileSync(notesOut1, 'utf8'), DEFAULT_FALLBACK_RELEASE_NOTE)
+
+    const valOut = execFileSync(process.execPath, [
+      'scripts/release/releaseGate.mjs', 'validate-notes',
+      '--file', notesOut1,
+      '--ids', idsOut1,
+    ], { encoding: 'utf8' })
+    assert.equal(JSON.parse(valOut.trim()).ok, true)
+
+    const fallbackRecord = createConsumedRecord({
+      sha: 'b'.repeat(40),
+      versionCode: 1037,
+      versionName: '1.0.37',
+      tag: 'test-release-run37',
+      ids: meta1.ids,
+      notesHash: meta1.notesHash,
+    })
+    assert.deepEqual(fallbackRecord.ids, [])
+    assert.equal(fallbackRecord.notesHash, meta1.notesHash)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 
 
