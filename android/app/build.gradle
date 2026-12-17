@@ -38,6 +38,11 @@ android {
         }
     }
 
+    androidResources {
+        // ONNX weights are read straight from the APK assets; avoid extra decompression.
+        noCompress 'onnx'
+    }
+
     signingConfigs {
         // Stable BIGDROPS test-release identity. Credentials come only from
         // environment variables (GitHub Secrets in CI). Never hardcode here.
@@ -96,6 +101,7 @@ dependencies {
     implementation "androidx.window:window:$windowManagerVersion"
     implementation "androidx.window:window-java:$windowManagerVersion"
 
+    implementation "com.microsoft.onnxruntime:onnxruntime-android:1.32.0"
     implementation project(':capacitor-android')
     implementation project(':capacitor-cordova-android-plugins')
 

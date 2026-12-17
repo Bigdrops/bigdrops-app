@@ -103,6 +103,8 @@ export interface UseBoluThreadReturn {
     opId: string | undefined,
     patch: { field?: string; itemId?: string; value: string },
   ) => Promise<boolean>
+  /** Local-only handoff of confirmed on-device attachment rows into Gate 1 review. */
+  confirmAttachmentRows: (rows: import('../attachments/tableRows').IndraTableRow[]) => boolean
   /** OpId of a Gate 1 card to highlight when user types an affirmative in chat. */
   gate1HighlightOpId: string | null
   /** The pending proposal's open questions, for reuse by any surface. */

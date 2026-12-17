@@ -1,4 +1,4 @@
-import { useState, type RefObject, type UIEvent } from 'react'
+import { useState, type ReactNode, type RefObject, type UIEvent } from 'react'
 import { AlertCircle, ArrowDown, Pause, Pencil, Play, RefreshCw, Sparkles, Square, Volume2 } from 'lucide-react'
 
 import { ProposalCardView, StatusRow } from './assistant-chat-parts'
@@ -160,6 +160,7 @@ export function AssistantThread({
   onRegenerateMessage,
   narration,
   suggestions = [],
+  confirmationSlot,
 }: {
   messages: ProductionBoluMessage[]
   busy: boolean
@@ -191,6 +192,7 @@ export function AssistantThread({
   onRegenerateMessage?: (message: ProductionBoluMessage) => void
   narration: ThreadNarrationControls
   suggestions?: string[]
+  confirmationSlot?: ReactNode
 }) {
   const [readerAway, setReaderAway] = useState(false)
 
@@ -558,6 +560,7 @@ export function AssistantThread({
             </div>
           </div>
         ) : null}
+        {confirmationSlot}
       </div>
 
       {showJump || readerAway ? (

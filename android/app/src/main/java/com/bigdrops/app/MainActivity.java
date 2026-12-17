@@ -16,6 +16,7 @@ import com.bigdrops.app.plugins.ApkUpdatePlugin;
 import com.bigdrops.app.plugins.BoluSpeechPlugin;
 import com.bigdrops.app.plugins.DownloadBridgePlugin;
 import com.bigdrops.app.plugins.FoldAwarenessPlugin;
+import com.bigdrops.app.plugins.IndraOcrPlugin;
 import com.bigdrops.app.plugins.LocalAIPlugin;
 import com.bigdrops.app.plugins.LongPressPlugin;
 import com.getcapacitor.BridgeActivity;
@@ -37,6 +38,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BoluSpeechPlugin.class);
         registerPlugin(DownloadBridgePlugin.class);
         registerPlugin(FoldAwarenessPlugin.class);
+        registerPlugin(IndraOcrPlugin.class);
         registerPlugin(LocalAIPlugin.class);
         registerPlugin(LongPressPlugin.class);
         super.onCreate(savedInstanceState);

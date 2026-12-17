@@ -20,15 +20,20 @@ import { feedback } from '@/lib/feedback'
 import { EntityContext } from '@/lib/tenant/entityContext'
 import { type TenantClient } from '@/lib/tenantClient'
 import { isGenericTitle, deriveConversationTitle } from '../bolu-titles'
+import type { IndraTableRow } from '../attachments/tableRows'
+import { createBoluMessage } from '../bolu-reducer'
 import {
   applyProposalFieldPatch,
+  buildDocumentCreateProposal,
   decideBoluCommercialRecommendation,
+  formatDeterministicDraftSummary,
   isProposalStale,
   summarizeProposalDraftItems,
   withClarificationAnswer,
   withClientResolution,
   withProposalClient,
   type BoluDocumentCreateProposal,
+  type BoluInvoiceCreatePayload,
   type BoluProposal,
 } from '../bolu-operations'
 import {
@@ -1458,6 +1463,38 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
     [updatePendingProposal],
   )
 
+  /**
+   * Local-only handoff from the Android attachment confirmation table to a
+   * pending DraftProposal. It never calls api/bolu-chat and never persists.
+   */
+  const confirmAttachmentRows = useCallback(
+    (rows: IndraTableRow[]): boolean => {
+      const confirmed = rows.filter((row) => row.description.trim().length > 0)
+      if (confirmed.length === 0) return false
+      const items = confirmed.map((row) => ({
+        description: row.description.trim(),
+        quantity: row.quantity ?? 0,
+        unit: row.unit ?? undefined,
+        unit_price: row.unitPrice ?? 0,
+        pricingStatus: row.unitPrice == null ? 'missing_price' : 'priced',
+      })) as unknown as BoluInvoiceCreatePayload['items']
+      const payload = { client_name: '', title: null, items } as unknown as BoluInvoiceCreatePayload
+      const proposal = ensureProposalIntegrity(buildDocumentCreateProposal('invoice', payload))
+      const summary = formatDeterministicDraftSummary(proposal)
+
+      setActiveProposal(proposal)
+      setActiveProposalMessageId(null)
+      setMessages((previous) => [
+        ...previous,
+        createBoluMessage('assistant', summary) as ProductionBoluMessage,
+      ])
+      setClerkState('success')
+      setError(null)
+      return true
+    },
+    [],
+  )
+
   const activeClarification = useMemo(
     () =>
       activeProposal?.operationType === 'create-document'
@@ -1494,6 +1531,7 @@ export function useBoluThread(options: UseBoluThreadOptions): UseBoluThreadRetur
     createProposalClient,
     answerBoluClarification,
     applyDecisionCardPatch,
+    confirmAttachmentRows,
     gate1HighlightOpId,
     activeClarification,
     clearError,

@@ -1,5 +1,16 @@
 import { Download, FileCode, FileImage, FileText } from 'lucide-react'
 
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
+} from '@/components/ui/attachment'
+
 /**
  * assistant-chat-attachments.tsx — attachment presentation for Bolu messages.
  *
@@ -101,49 +112,62 @@ export function AssistantAttachments({ attachments }: { attachments: BoluAttachm
   if (!attachments || attachments.length === 0) return null
 
   return (
-    <div className="ac-attach-group" aria-label="Message attachments">
-      <p className="ac-attach-label">Attachments</p>
+    <AttachmentGroup className="ac-attach-group" aria-label="Message attachments">
       {attachments.map((attachment, index) => {
         const Icon = attachmentIcon(attachment.name, attachment.mimeType)
         const meta = [attachment.mimeType, formatAttachmentSize(attachment.sizeBytes)]
           .filter(Boolean)
           .join(' · ')
+        const isImage =
+          (attachment.mimeType ?? '').toLowerCase().startsWith('image/') ||
+          ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(
+            attachment.name.toLowerCase().split('.').pop() ?? ''
+          )
 
         return (
-          <div
+          <Attachment
             key={attachment.id ?? `${attachment.name}-${index}`}
-            className="ac-attach"
+            className="ac-attach w-full"
+            size="sm"
+            state={attachment.href ? 'done' : 'idle'}
             data-missing={attachment.href ? 'false' : 'true'}
           >
-            <span className="ac-attach-media" aria-hidden="true">
-              <Icon className="size-3.5" />
-            </span>
-            <span className="ac-attach-body">
-              <span className="ac-attach-name" title={attachment.name}>
+            <AttachmentMedia variant={isImage && attachment.href ? 'image' : 'icon'} aria-hidden={!attachment.href}>
+              {isImage && attachment.href ? (
+                <img src={attachment.href} alt="" loading="lazy" />
+              ) : (
+                <Icon className="size-4" aria-hidden="true" />
+              )}
+            </AttachmentMedia>
+            <AttachmentContent className="ac-attach-body">
+              <AttachmentTitle className="ac-attach-name" title={attachment.name}>
                 {attachment.name}
-              </span>
-              <span className="ac-attach-meta">{meta || 'Attachment'}</span>
-            </span>
-            {attachment.href ? (
-              <a
-                className="ac-attach-action"
-                href={attachment.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                download={attachment.name}
-                aria-label={`Open ${attachment.name}`}
-                title={`Open ${attachment.name}`}
-              >
-                <Download className="size-3.5" aria-hidden="true" />
-              </a>
-            ) : (
-              <span className="ac-attach-action" aria-hidden="true" title="Attachment unavailable">
-                <Download className="size-3.5" />
-              </span>
-            )}
-          </div>
+              </AttachmentTitle>
+              <AttachmentDescription className="ac-attach-meta">
+                {meta || 'Attachment'}
+              </AttachmentDescription>
+            </AttachmentContent>
+            <AttachmentActions>
+              {attachment.href ? (
+                <AttachmentAction asChild aria-label={`Open ${attachment.name}`} title={`Open ${attachment.name}`}>
+                  <a
+                    href={attachment.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    download={attachment.name}
+                  >
+                    <Download className="size-4" aria-hidden="true" />
+                  </a>
+                </AttachmentAction>
+              ) : (
+                <span className="ac-attach-action" aria-hidden="true" title="Attachment unavailable">
+                  <Download className="size-4" />
+                </span>
+              )}
+            </AttachmentActions>
+          </Attachment>
         )
       })}
-    </div>
+    </AttachmentGroup>
   )
 }

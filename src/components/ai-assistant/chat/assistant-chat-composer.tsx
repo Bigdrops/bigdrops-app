@@ -1,5 +1,5 @@
 import { Square, ArrowUp, Pencil, X } from 'lucide-react'
-import { useLayoutEffect, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
+import { useLayoutEffect, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 
 /**
  * AssistantComposer — Bolu 2.0 Unified Composer
@@ -18,6 +18,7 @@ export function AssistantComposer({
   onKeyDown,
   onStop,
   onCancelEdit,
+  attachmentSlot,
 }: {
   value: string
   busy: boolean
@@ -31,6 +32,7 @@ export function AssistantComposer({
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
   onStop: () => void
   onCancelEdit?: () => void
+  attachmentSlot?: ReactNode
 }) {
   useLayoutEffect(() => {
     const textarea = inputRef.current
@@ -65,6 +67,7 @@ export function AssistantComposer({
           ) : null}
         </div>
       ) : null}
+      {attachmentSlot}
       <form className="ac-compose flex items-end gap-2 p-2 rounded-2xl border border-[var(--ac-line)] bg-[var(--ac-muted-surface)] transition-all focus-within:border-[var(--ac-accent)] focus-within:ring-1 focus-within:ring-[var(--ac-accent)]" onSubmit={onSubmit}>
         <textarea
           ref={inputRef}
