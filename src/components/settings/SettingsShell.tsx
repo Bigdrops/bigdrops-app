@@ -15,12 +15,13 @@ interface SettingsShellProps {
   onToggleTheme: () => void
   detailTitle?: string
   onBack?: () => void
+  backAriaLabel?: string
 }
 
-export function SettingsShell({ groups, activeSection, setActiveSection, children, workspaceName, companyName, dark, onToggleTheme, detailTitle, onBack }: SettingsShellProps) {
+export function SettingsShell({ groups, activeSection, setActiveSection, children, workspaceName, companyName, dark, onToggleTheme, detailTitle, onBack, backAriaLabel }: SettingsShellProps) {
   return <div className="bd-settings-surface su-device" data-subpage={!!activeSection}>
     <header className="su-topbar">
-      {activeSection && <button type="button" className="su-iconbtn su-backbtn" aria-label={onBack ? 'Back to Team Hub' : 'Back to Settings'} onClick={onBack ?? (() => setActiveSection(null))}><ChevronLeft /></button>}
+      {activeSection && <button type="button" className="su-iconbtn su-backbtn" aria-label={backAriaLabel ?? (onBack ? 'Back to Team Hub' : 'Back to Settings')} onClick={onBack ?? (() => setActiveSection(null))}><ChevronLeft /></button>}
       <div className="su-identity">
         <h1 className="su-identity-name">{detailTitle ?? (activeSection === 'team' ? 'Team & Access' : activeSection === 'workspace-switch' ? 'Switch Workspace' : 'Settings')}</h1>
         {!activeSection && <div className="su-identity-context"><span>Workspace: <b>{workspaceName}</b></span><span className="sep">·</span><span>Company: <b>{companyName}</b></span></div>}

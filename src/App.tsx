@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
 import { useEffect, useState, useRef, useCallback, lazy, Suspense } from 'react'
 import type { Session, AuthChangeEvent, Subscription } from '@supabase/supabase-js'
 import { supabase } from './supabase'
@@ -17,6 +17,7 @@ import { PushNotificationRuntime } from '@/components/notifications/PushNotifica
 import { isInvalidSessionError } from '@/auth/sessionErrors'
 import { canUseAndroidNativeSqlite } from '@/lib/native/capacitor'
 import { InactivityNudge } from '@/components/guidance/GuidanceTip'
+import { registerAppNavigator } from '@/lib/appNavigation'
 import { suspendGuidanceSurface, isGuidanceSurfaceSuspended } from '@/domain/guidance/guidanceEngine'
 import AndroidBackHandler from '@/components/app/AndroidBackHandler'
 import NativeAuthRedirect from '@/components/app/NativeAuthRedirect'
@@ -68,6 +69,12 @@ const withBoundary = (element: React.ReactNode) => <ErrorBoundary>{element}</Err
 // The engine and all non-intrusive guidance infrastructure remain
 // fully operational — only the floating dismissible card is off.
 suspendGuidanceSurface()
+
+function AppNavigationBridge() {
+  const navigate = useNavigate()
+  useEffect(() => registerAppNavigator(navigate), [navigate])
+  return null
+}
 
 /** Session-level inactivity guidance. Suspended — intrusive surface disabled. */
 function NudgeMount() {
@@ -553,6 +560,7 @@ function App() {
     <ReleaseNotificationsProvider>
     <>
       <BrowserRouter>
+        <AppNavigationBridge />
         <PushNotificationRuntime userId={profile?.id} />
         <Toaster />
         <NativeFeedbackRenderer />

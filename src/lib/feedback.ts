@@ -3,6 +3,7 @@ import { errorRegistry } from './errorRegistry'
 import { normalizeError } from './errorMessages'
 import { toastStore, type ToastAction, type ToastTone } from './toastStore'
 import { uiSound } from './uiSoundEvent'
+import { navigateInApp } from './appNavigation'
 
 export type FeedbackTone = ToastTone
 
@@ -32,6 +33,20 @@ export type FeedbackPromiseMessages<T> = {
   classNames?: Record<string, string>
 }
 
+const SYSTEM_LOGS_PATH = '/settings?section=system-logs'
+
+function openSystemLogs() {
+  if (typeof window === 'undefined') return
+  if (
+    window.location.pathname === '/settings' &&
+    new URLSearchParams(window.location.search).get('section') === 'system-logs'
+  ) {
+    return
+  }
+  const from = `${window.location.pathname}${window.location.search}${window.location.hash}`
+  navigateInApp(SYSTEM_LOGS_PATH, { state: { from } })
+}
+
 function toToastId(prefix: string, message: string) {
   const slug = message.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
   return `${prefix}-${slug || 'message'}`
@@ -59,11 +74,7 @@ export const feedback = {
     const defaultAction: ToastAction | undefined = normalized.diagnostic
       ? {
           label: 'Logs',
-          onClick: () => {
-            if (typeof window !== 'undefined') {
-              window.location.href = '/settings?section=system-logs'
-            }
-          },
+          onClick: openSystemLogs,
         }
       : undefined
 
@@ -173,11 +184,7 @@ export const feedback = {
           duration: 5500,
           action: messages.action?.error ?? {
             label: 'Logs',
-            onClick: () => {
-              if (typeof window !== 'undefined') {
-                window.location.href = '/settings?section=system-logs'
-              }
-            },
+            onClick: openSystemLogs,
           },
         })
 

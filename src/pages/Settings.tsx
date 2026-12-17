@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { supabase } from '../supabase'
 import Layout from '../components/Layout'
 import { TeamSettingsSection } from './settings/AdminSettingsSection'
@@ -35,6 +35,8 @@ import SystemLogsSettingsSection from './settings/SystemLogsSettingsSection'
 
 export default function Settings() {
   const [searchParams] = useSearchParams()
+  const location = useLocation()
+  const navigate = useNavigate()
   const sectionParam = searchParams.get('section') as LiveSettingsSection | null
   const [session, setSession] = useState<SettingsSession>(null)
   const [active, setActive] = useState<LiveSettingsSection | null>(() => {
@@ -47,6 +49,8 @@ export default function Settings() {
   useEffect(() => {
     if (sectionParam && isLiveSettingsSection(sectionParam)) {
       setActive(sectionParam)
+    } else if (!sectionParam) {
+      setActive(null)
     }
   }, [sectionParam])
   useEffect(() => {
@@ -55,17 +59,37 @@ export default function Settings() {
     const { data } = supabase.auth.onAuthStateChange((_event, next) => setSession(next))
     return () => { mounted = false; data.subscription.unsubscribe() }
   }, [])
+  const handleLogsBack = () => {
+    const from = (location.state as { from?: unknown } | null)?.from
+    const historyIndex = typeof window !== 'undefined' ? Number(window.history.state?.idx ?? 0) : 0
+    if (typeof from === 'string' && from.length > 0 && historyIndex > 0) {
+      navigate(-1)
+      return
+    }
+    setActive(null)
+    navigate('/settings', { replace: true })
+  }
+
   return <Layout title="Settings" session={session} hidePageHeader contentClassName="!p-0">
-    <SettingsContent key={workspace?.id ?? 'no-workspace'} session={session} active={active} setActive={setActive} showRoles={showRoles} setShowRoles={setShowRoles} />
+    <SettingsContent
+      key={workspace?.id ?? 'no-workspace'}
+      session={session}
+      active={active}
+      setActive={setActive}
+      showRoles={showRoles}
+      setShowRoles={setShowRoles}
+      onLogsBack={handleLogsBack}
+    />
   </Layout>
 }
 
-function SettingsContent({ session, active, setActive, showRoles, setShowRoles }: {
+function SettingsContent({ session, active, setActive, showRoles, setShowRoles, onLogsBack }: {
   session: SettingsSession
   active: LiveSettingsSection | null
   setActive: (id: LiveSettingsSection | null) => void
   showRoles: boolean
   setShowRoles: (open: boolean) => void
+  onLogsBack: () => void
 }) {
   const { workspace, activeWorkspaces, isLoading: workspaceLoading, error: workspaceError } = useWorkspace()
   const { entity, entities, isLoading: entityLoading, error: entityError } = useEntity()
@@ -91,7 +115,8 @@ function SettingsContent({ session, active, setActive, showRoles, setShowRoles }
 
   return <SettingsShell groups={groups} activeSection={active} setActiveSection={id => { setShowRoles(false); setActive(id) }} workspaceName={wsName} companyName={coName}
     detailTitle={active === 'team' && showRoles ? 'Roles & Access' : active === 'bolu-provider' ? 'Bolu AI Infrastructure' : undefined}
-    onBack={active === 'team' && showRoles ? () => setShowRoles(false) : undefined}
+    onBack={active === 'team' && showRoles ? () => setShowRoles(false) : active === 'system-logs' ? onLogsBack : undefined}
+    backAriaLabel={active === 'system-logs' ? 'Back' : undefined}
     dark={dark} onToggleTheme={() => { runThemeTransition(() => { void save({ themeMode: dark ? 'light' : 'dark' }).catch(error => feedback.error(String(error))) }) }}>
     
     {active === 'user' && <UserSettingsSection session={session} onToast={(msg) => feedback.success(msg)} />}

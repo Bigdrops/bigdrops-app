@@ -156,15 +156,17 @@ export default function AndroidBackHandler() {
   const navigate = useNavigate()
 
   const pathnameRef = useRef(location.pathname)
+  const searchRef = useRef(location.search)
   const stateRef = useRef(location.state)
   const isRootRouteRef = useRef(ROOT_PATHS.has(location.pathname))
   const lastBackPressAtRef = useRef(0)
 
   useEffect(() => {
     pathnameRef.current = location.pathname
+    searchRef.current = location.search
     stateRef.current = location.state
     isRootRouteRef.current = ROOT_PATHS.has(location.pathname)
-  }, [location.pathname, location.state])
+  }, [location.pathname, location.search, location.state])
 
   useEffect(() => {
     if (!isAndroidNative()) return undefined
@@ -190,6 +192,18 @@ export default function AndroidBackHandler() {
         const routeState = stateRef.current
         const isRootRoute = isRootRouteRef.current
         const historyIndex = Number(window.history.state?.idx ?? 0)
+        const isSystemLogs =
+          pathname === '/settings' && new URLSearchParams(searchRef.current).get('section') === 'system-logs'
+
+        if (isSystemLogs) {
+          if (historyIndex > 0) {
+            navigate(-1)
+            return
+          }
+          // Direct entry to Settings - Logs: fall back to the Settings root.
+          navigate('/settings', { replace: true })
+          return
+        }
 
         if (canGoBack || historyIndex > 0 || window.history.length > 1) {
           navigate(-1)
