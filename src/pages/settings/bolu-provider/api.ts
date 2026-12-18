@@ -360,23 +360,31 @@ async function post<T>(action: string, payload: Record<string, unknown>): Promis
 }
 
 export const boluProviderApi = {
-  async getStatus(): Promise<ProviderStatusResponse> {
+  async getStatus(
+    signal?: AbortSignal,
+    options?: { maxRetries?: number },
+  ): Promise<ProviderStatusResponse> {
     const headers = await authHeaders()
     const res = await fetchWithAuthRetry(
       getEndpointUrl('/api/bolu-provider-config'),
       {
         credentials: 'include',
         headers,
+        signal,
       },
       {
         timeoutMs: 15000,
-        maxRetries: 3,
+        maxRetries: options?.maxRetries ?? 3,
         retryDelays: [400, 1000, 2000],
       },
     )
     const parsed = await safeParseApiResponse<ProviderStatusResponse>(res, 'Status check')
     if (!parsed.ok || !parsed.data) {
-      throw new Error(parsed.errorMessage || 'Failed to load provider status.')
+      const serverCode = (parsed.data as { code?: unknown } | null)?.code
+      throw Object.assign(new Error(parsed.errorMessage || 'Failed to load provider status.'), {
+        status: parsed.status,
+        ...(typeof serverCode === 'string' ? { code: serverCode } : {}),
+      })
     }
     return parsed.data
   },

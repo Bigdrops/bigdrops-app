@@ -57,6 +57,7 @@ import {
   type RoutingState,
 } from '../src/lib/ai-assistant/connection-vault.js'
 import { checkUpstreamBalance } from '../src/lib/ai-assistant/routing/bolu-balance-sync.js'
+import { classifyAppError } from '../src/lib/errors/classifyAppError.js'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 type ErrorCode =
@@ -73,6 +74,9 @@ type ErrorCode =
   | 'discovery_unsupported'
   | 'duplicate_name'
   | 'operation_failed'
+  | 'server_restarting'
+  | 'timeout'
+  | 'storage_limit'
 
 export function getCorsHeaders(req?: Request): Record<string, string> {
   const origin = req?.headers.get('origin') || 'https://bigdrops-app.vercel.app'
@@ -120,9 +124,57 @@ function isConnectionId(value: unknown): value is string {
   return typeof value === 'string' && UUID_PATTERN.test(value)
 }
 
-function isStorageMissingError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err)
-  return /does not exist|schema cache|Could not find the table/i.test(message)
+function errorCodeOf(err: unknown): string {
+  return err && typeof err === 'object' && 'code' in err
+    ? String((err as { code?: unknown }).code ?? '')
+    : ''
+}
+
+function errorMessageOf(err: unknown): string {
+  if (typeof err === 'string') return err
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message?: unknown }).message ?? '')
+  }
+  return ''
+}
+
+/**
+ * True only for genuine missing-table signals (migration not applied).
+ * Transient PostgREST schema-cache query failures (PGRST002) are not missing tables.
+ */
+export function isStorageMissingError(err: unknown): boolean {
+  const code = errorCodeOf(err)
+  if (code === '42P01' || code === 'PGRST205') return true
+  const message = errorMessageOf(err)
+  return /relation .+ does not exist/i.test(message) || /Could not find the table/i.test(message)
+}
+
+const TRANSIENT_STORAGE_CODES = /^(PGRST000|PGRST001|PGRST002|PGRST003|57P03|53300|ETIMEDOUT|ECONNRESET)$/i
+
+/** Transient database/PostgREST failures during restarts or wake-ups. */
+export function isTransientStorageError(err: unknown): boolean {
+  if (TRANSIENT_STORAGE_CODES.test(errorCodeOf(err))) return true
+  return /could not query the database for the schema cache/i.test(errorMessageOf(err))
+}
+
+function transientStorageResponse(err: unknown): Response {
+  const rawCode = errorCodeOf(err)
+  // A schema-cache query failure with no code is a PostgREST restart (PGRST002).
+  const classified = classifyAppError({
+    code: rawCode || 'PGRST002',
+    message: errorMessageOf(err),
+  })
+  const status =
+    classified.code === 'rate_limited' ? 429 :
+    classified.code === 'timeout' ? 504 :
+    classified.code === 'storage_limit' ? 507 :
+    503
+  const errorCode: ErrorCode =
+    classified.code === 'rate_limited' ? 'rate_limited' :
+    classified.code === 'timeout' ? 'timeout' :
+    classified.code === 'storage_limit' ? 'storage_limit' :
+    'server_restarting'
+  return jsonError(classified.message, status, errorCode)
 }
 
 function storageUnavailableResponse() {
@@ -348,6 +400,7 @@ async function handleRequest(request: Request): Promise<Response> {
     }
   } catch (err) {
     if (isStorageMissingError(err)) return storageUnavailableResponse()
+    if (isTransientStorageError(err)) return transientStorageResponse(err)
     const msg = err instanceof Error ? err.message : String(err)
     console.error(`[bolu-provider-config] ${action} failed:`, msg)
 

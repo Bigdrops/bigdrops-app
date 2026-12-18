@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -17,6 +17,8 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { feedback } from '@/lib/feedback'
+import { classifyAppError } from '@/lib/errors/classifyAppError'
+import { loadWithWakeUp } from './bolu-provider/loadWithWakeUp'
 import { cn } from '@/lib/utils'
 import {
   boluProviderApi,
@@ -38,6 +40,8 @@ export function BoluProviderSettingsSection() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [wakeStatus, setWakeStatus] = useState('')
+  const abortRef = useRef<AbortController | null>(null)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<PublicConnection | null>(null)
   const [initialProviderId, setInitialProviderId] = useState<string | undefined>(undefined)
@@ -45,22 +49,38 @@ export function BoluProviderSettingsSection() {
   const [eventsOpen, setEventsOpen] = useState(false)
 
   const fetchStatus = useCallback(async (spinner: boolean) => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     if (spinner) setLoading(true)
     else setRefreshing(true)
     setLoadError(null)
+    setWakeStatus('')
     try {
-      const data = await boluProviderApi.getStatus()
+      // One HTTP attempt per wake-up attempt (6 total), never stacked retries.
+      const data = await loadWithWakeUp((signal) => boluProviderApi.getStatus(signal, { maxRetries: 0 }), {
+        signal: controller.signal,
+        online: typeof navigator === 'undefined' ? undefined : navigator.onLine,
+        onAttempt: (attempt, total) => setWakeStatus(`Connecting to server… (${attempt}/${total})`),
+      })
+      if (controller.signal.aborted) return
       setStatus(data)
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Failed to load provider status.')
+      const classified = classifyAppError(err)
+      if (classified.code === 'cancelled') return
+      if (!controller.signal.aborted) setLoadError(classified.message)
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (!controller.signal.aborted) {
+        setLoading(false)
+        setRefreshing(false)
+        setWakeStatus('')
+      }
     }
   }, [])
 
   useEffect(() => {
     void fetchStatus(true)
+    return () => abortRef.current?.abort()
   }, [fetchStatus])
 
   /** Refresh after a mutation; a failed refresh must not undo a successful change. */
@@ -248,7 +268,11 @@ export function BoluProviderSettingsSection() {
 
   if (loading) {
     return (
-      <div className="space-y-4">
+      <div className="space-y-4" aria-busy="true">
+        <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {wakeStatus}
+        </div>
+        {wakeStatus ? <p className="text-[11px] text-bd-text-muted">{wakeStatus}</p> : null}
         <Skeleton className="h-24 w-full rounded-xl" />
         <Skeleton className="h-40 w-full rounded-xl" />
         <Skeleton className="h-40 w-full rounded-xl" />

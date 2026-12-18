@@ -6,13 +6,15 @@
  * normal settings view.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Activity, ChevronDown, Loader2, Trophy } from 'lucide-react'
 
 import { supabase } from '@/supabase'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getEndpointUrl } from './api'
+import { classifyAppError } from '@/lib/errors/classifyAppError'
+import { loadWithWakeUp } from './loadWithWakeUp'
 
 type LeaderboardRow = {
   user_id: string
@@ -76,39 +78,58 @@ const WINDOW_DAYS = 30
 export function AiUsagePanel() {
   const [open, setOpen] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [wakeStatus, setWakeStatus] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [summary, setSummary] = useState<UsageSummary | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
 
   const load = useCallback(async () => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setLoading(true)
     setError(null)
+    setWakeStatus('')
     try {
-      const { data: { session }, error } = await supabase.auth.getSession()
-      if (error || !session?.access_token) {
-        setError('Sign in to view AI usage.')
-        return
-      }
-      const res = await fetch(`${getEndpointUrl('/api/ai-usage')}?days=${WINDOW_DAYS}&limit=25`, {
-        credentials: 'include',
-        headers: { Authorization: `Bearer ${session.access_token}` },
+      const payload = await loadWithWakeUp(async (signal) => {
+        const { data: { session } } = await supabase.auth.getSession()
+        if (!session?.access_token) throw classifyAppError({ status: 401 })
+        const res = await fetch(`${getEndpointUrl('/api/ai-usage')}?days=${WINDOW_DAYS}&limit=25`, {
+          credentials: 'include',
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          signal,
+        })
+        const body = await res.json().catch(() => null) as
+          { ok?: boolean; summary?: UsageSummary; error?: string } | null
+        if (!res.ok) throw { status: res.status, message: body?.error ?? '' }
+        return body
+      }, {
+        signal: controller.signal,
+        online: typeof navigator === 'undefined' ? undefined : navigator.onLine,
+        onAttempt: (attempt, total) => setWakeStatus(`Connecting to server… (${attempt}/${total})`),
       })
-      const payload = await res.json().catch(() => null) as
-        { ok?: boolean; summary?: UsageSummary; error?: string } | null
-      if (!res.ok || !payload?.ok || !payload.summary) {
+      if (controller.signal.aborted) return
+      if (!payload?.ok || !payload.summary) {
         setError(payload?.error || 'AI usage is not available yet.')
         return
       }
       setSummary(payload.summary)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'AI usage could not be loaded.')
+      const classified = classifyAppError(err)
+      if (classified.code !== 'cancelled' && !controller.signal.aborted) setError(classified.message)
     } finally {
-      setLoading(false)
+      if (!controller.signal.aborted) {
+        setLoading(false)
+        setWakeStatus('')
+      }
     }
   }, [])
 
   useEffect(() => {
     if (open && !summary && !loading) void load()
   }, [open, summary, loading, load])
+
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   const totals = summary?.totals
   const hasData = (totals?.requests ?? 0) > 0
@@ -137,7 +158,9 @@ export function AiUsagePanel() {
 
       <CollapsibleContent className="mt-3 space-y-3 border-t border-bd-border pt-3">
         {loading && (
-          <div className="space-y-1.5">
+          <div className="space-y-1.5" aria-busy="true">
+            <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{wakeStatus}</div>
+            {wakeStatus ? <p className="text-[10px] text-bd-text-muted">{wakeStatus}</p> : null}
             <Skeleton className="h-6 w-full" />
             <Skeleton className="h-6 w-full" />
             <Skeleton className="h-6 w-2/3" />

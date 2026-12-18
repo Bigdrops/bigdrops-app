@@ -281,7 +281,7 @@ test('Policy Router: enforces user auth, approved providers, and task models', (
   const defaultPolicy = resolveRoutingPolicy({ userId: 'user-123' })
   assert.equal(defaultPolicy.ok, true)
   assert.equal(defaultPolicy.allowPaid, false)
-  assert.equal(defaultPolicy.maxAttempts, 4)
+  assert.equal(defaultPolicy.maxAttempts, 6)
   assert.ok(defaultPolicy.allowedProviders.includes('amd'))
   assert.ok(defaultPolicy.allowedProviders.includes('openrouter'))
   assert.equal(defaultPolicy.targetModel, 'DeepSeek-V4-Flash')

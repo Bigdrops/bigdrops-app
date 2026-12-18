@@ -39,7 +39,7 @@ export type PolicyDecision = {
 const DEFAULT_APPROVED_PROVIDERS = Object.keys(ROUTING_PROVIDER_CATALOGUE).filter(
   (id) => ROUTING_PROVIDER_CATALOGUE[id]?.approvedForRouting,
 )
-const HARD_MAX_ATTEMPTS = 4
+const HARD_MAX_ATTEMPTS = 6
 
 /**
  * Resolves routing policy deterministically based on task requirements,

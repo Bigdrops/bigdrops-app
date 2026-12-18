@@ -9,6 +9,7 @@
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { getRequestHeader } from '../src/lib/ai-assistant/bolu-auth.js'
+import { classifyAppError } from '../src/lib/errors/classifyAppError.js'
 import { createTenantClient } from '../src/lib/tenantClient.js'
 import {
   persistInvoiceCreation,
@@ -357,13 +358,24 @@ export async function handleBoluSave(
         dbErr?.code === '42501' ||
         dbErr?.message?.toLowerCase().includes('insufficient_privilege') ||
         dbErr?.message?.toLowerCase().includes('insufficient permissions')
-      return jsonResponse(
-        {
-          error: dbErr instanceof Error ? dbErr.message : 'Database transaction failed during save.',
-          code: isForbidden ? 'forbidden' : dbErr?.code || 'database_error',
-        },
-        isForbidden ? 403 : 500,
-      )
+      if (isForbidden) {
+        return jsonResponse(
+          {
+            error: dbErr instanceof Error ? dbErr.message : 'Database transaction failed during save.',
+            code: 'forbidden',
+          },
+          403,
+        )
+      }
+      const classified = classifyAppError(dbErr)
+      const status =
+        classified.code === 'server_restarting' || classified.code === 'offline' ? 503 :
+        classified.code === 'timeout' ? 504 :
+        classified.code === 'rate_limited' ? 429 :
+        classified.code === 'storage_limit' ? 507 :
+        classified.code === 'auth_expired' ? 401 :
+        500
+      return jsonResponse({ error: classified.message, code: classified.code }, status)
     }
 
     if (!result.success) {

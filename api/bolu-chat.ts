@@ -36,6 +36,7 @@ import {
   type BoluStreamCompletion,
 } from '../src/lib/ai-assistant/bolu-stream-completion.js'
 import { buildBoluSystemPrompt, isBoluDocumentOperationTurn } from '../src/lib/ai-assistant/bolu-prompt.js'
+import { classifyAppError } from '../src/lib/errors/classifyAppError.js'
 import {
   claimEligibleConnection,
   claimExactConnection,
@@ -69,6 +70,8 @@ const TRANSIENT_FAILOVER_CATEGORIES = new Set([
 
 const CHAT_MAX_TOKENS = 1000
 const CHAT_TEMPERATURE = 0.1
+/** Overall budget for the 6-attempt Auto pool failover, including backoff. */
+const AUTO_FAILOVER_TOTAL_TIMEOUT_MS = 90_000
 
 type AdapterSuccessResult = Extract<Awaited<ReturnType<typeof streamAdapterChat>>, { ok: true }>
 
@@ -911,9 +914,11 @@ export async function POST(request: Request): Promise<Response> {
         return jsonError(policyDecision.error || 'Routing policy denied request.', 403, 'policy_denied')
       }
 
-      const maxAttempts = Math.min(policyDecision.maxAttempts || 4, 4)
+      const maxAttempts = Math.min(policyDecision.maxAttempts || 6, 6)
+      const failoverDeadline = Date.now() + AUTO_FAILOVER_TOTAL_TIMEOUT_MS
 
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (Date.now() >= failoverDeadline) break
         const allowed = policyDecision.allowedProviders.filter((p) => !excludedProviders.has(p))
         if (allowed.length === 0) break
 
@@ -956,7 +961,9 @@ export async function POST(request: Request): Promise<Response> {
           baseUrl: claimed.baseUrl || undefined,
           apiKey: claimed.apiKey,
           model: resolvedModel || claimed.defaultModel,
-          timeoutMs: claimed.timeoutMs || 30000,
+          timeoutMs: claimed.timeoutMs
+            ? Math.max(1000, Math.min(claimed.timeoutMs, failoverDeadline - Date.now()))
+            : Math.min(30000, failoverDeadline - Date.now()),
         }
 
         await recordAiRequestStart(adminClient, claimed.connectionId, adapterConfig.model)
@@ -989,8 +996,11 @@ export async function POST(request: Request): Promise<Response> {
           )
 
           if (classified.retryable && TRANSIENT_FAILOVER_CATEGORIES.has(classified.category)) {
-            const backoffMs = Math.min(classified.retryAfterSeconds ? classified.retryAfterSeconds * 1000 : 500, 1500)
+            const backoffMs =
+              Math.min(classified.retryAfterSeconds ? classified.retryAfterSeconds * 1000 : 500, 1500) +
+              Math.floor(Math.random() * 150)
             await new Promise((resolve) => setTimeout(resolve, backoffMs))
+            if (Date.now() >= failoverDeadline) break
 
             controller = new AbortController()
             timeoutId = setTimeout(() => controller.abort(), adapterConfig.timeoutMs)
@@ -1131,12 +1141,9 @@ export async function POST(request: Request): Promise<Response> {
         'provider_pool_exhausted',
       )
     } catch (err) {
-      console.error('[bolu-chat] Database runtime execution failed:', err instanceof Error ? err.message : err)
-      return jsonError(
-        'Bolu provider infrastructure is unavailable. Please check database connectivity and configuration.',
-        503,
-        'provider_infrastructure_unavailable',
-      )
+      const classified = classifyAppError(err)
+      console.error('[bolu-chat] Runtime execution failed:', err instanceof Error ? err.message : err)
+      return jsonError(classified.message, classified.retryable ? 503 : 500, classified.code)
     }
   }
 

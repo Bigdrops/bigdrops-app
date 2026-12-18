@@ -15,6 +15,7 @@
  */
 
 import { verifyPlatformAdmin } from '../src/lib/ai-assistant/bolu-auth.js'
+import { classifyAppError } from '../src/lib/errors/classifyAppError.js'
 
 function jsonError(message: string, status: number, code?: string) {
   return Response.json(code ? { error: message, code } : { error: message }, { status })
@@ -56,8 +57,9 @@ export async function GET(request: Request): Promise<Response> {
 
     return Response.json({ ok: true, days, limit, summary: data })
   } catch (err) {
+    const classified = classifyAppError(err)
     console.error('[ai-usage] summary threw:', err instanceof Error ? err.message : err)
-    return jsonError('The AI usage summary could not be read.', 503, 'usage_unavailable')
+    return jsonError(classified.message, classified.retryable ? 503 : 500, classified.code)
   }
 }
 
