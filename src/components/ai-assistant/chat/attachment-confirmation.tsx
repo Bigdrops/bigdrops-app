@@ -1,5 +1,10 @@
-import { isAndroidNative } from '@/lib/native/capacitor'
 import type { IndraTableRow } from '@/lib/ai-assistant/attachments/tableRows'
+import {
+  FALLBACK_REASON_LABELS,
+  READER_BADGE_LABELS,
+  type DocumentReader,
+  type FallbackReason,
+} from '@/lib/ai-assistant/attachments/readerRouter'
 
 function updateRow(rows: IndraTableRow[], index: number, patch: Partial<IndraTableRow>): IndraTableRow[] {
   return rows.map((row, current) => (current === index ? { ...row, ...patch } : row))
@@ -7,16 +12,20 @@ function updateRow(rows: IndraTableRow[], index: number, patch: Partial<IndraTab
 
 export function BoluAttachmentConfirmation({
   rows,
+  reader,
+  fallbackReason,
   onChange,
   onConfirm,
   onCancel,
 }: {
   rows: IndraTableRow[]
+  reader?: DocumentReader
+  fallbackReason?: FallbackReason
   onChange: (rows: IndraTableRow[]) => void
   onConfirm: () => void
   onCancel: () => void
 }) {
-  if (!isAndroidNative() || rows.length === 0) return null
+  if (rows.length === 0) return null
 
   return (
     <section className="ac-attach-confirm mx-3 mb-3 rounded-xl border border-[var(--ac-line)] bg-[var(--ac-surface)] p-3" aria-label="Confirm extracted rows">
@@ -26,6 +35,18 @@ export function BoluAttachmentConfirmation({
           <p className="text-xs text-[var(--ac-muted)]">
             Check the printed table before it becomes a draft. Nothing is sent or saved yet.
           </p>
+          {reader ? (
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center rounded-full border border-[var(--ac-line)] px-2 py-0.5 text-[10px] text-[var(--ac-muted)]">
+                {READER_BADGE_LABELS[reader]}
+              </span>
+              {fallbackReason ? (
+                <span className="inline-flex items-center rounded-full bg-[var(--ac-muted-surface)] px-2 py-0.5 text-[10px] text-[var(--ac-muted)]">
+                  {FALLBACK_REASON_LABELS[fallbackReason]}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         <button type="button" className="text-xs text-[var(--ac-muted)]" onClick={onCancel}>
           Discard

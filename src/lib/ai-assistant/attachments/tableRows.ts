@@ -1,5 +1,5 @@
 /**
- * Indra HTML-table -> editable Bolu rows.
+ * HTML / Markdown table -> editable Bolu rows.
  *
  * Deterministic and local: never computes amounts, never invents prices, and
  * keeps the original cell text whenever a heuristic splits a combined cell.
@@ -98,12 +98,60 @@ function findColumn(header: string[], names: RegExp[]): number {
   return header.findIndex((cell) => names.some((name) => name.test(cell.toLowerCase())))
 }
 
-export function parseIndraTables(html: string): IndraTableRow[] {
+function splitPipeRow(line: string): string[] {
+  let trimmed = line.trim()
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
+  if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
+  const cells: string[] = []
+  let current = ''
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const char = trimmed[index]
+    if (char === '\\' && trimmed[index + 1] === '|') {
+      current += '|'
+      index += 1
+      continue
+    }
+    if (char === '|') {
+      cells.push(current)
+      current = ''
+      continue
+    }
+    current += char
+  }
+  cells.push(current)
+  return cells.map((cell) => decodeEntities(cell).replace(/\s+/g, ' ').trim())
+}
+
+function isMarkdownSeparatorRow(cells: string[]): boolean {
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell.replace(/\s+/g, '')))
+}
+
+function parseMarkdownTables(markdown: string): string[][][] {
+  const tables: string[][][] = []
+  let grid: string[][] = []
+  const flush = () => {
+    if (grid.length > 0) tables.push(grid)
+    grid = []
+  }
+  for (const line of markdown.split(/\r?\n/)) {
+    if (!line.includes('|')) {
+      flush()
+      continue
+    }
+    const cells = splitPipeRow(line)
+    if (isMarkdownSeparatorRow(cells)) continue
+    grid.push(cells)
+  }
+  flush()
+  return tables
+}
+
+function parseGrids(grids: string[][][]): IndraTableRow[] {
   const rows: IndraTableRow[] = []
-  for (const grid of parseTables(html)) {
+  for (const grid of grids) {
     const headerIndex = grid.findIndex((row) =>
       row.some((cell) => /\b(s\/?no|sl|item)\b/i.test(cell)) &&
-      row.some((cell) => /description/i.test(cell)),
+      row.some((cell) => /(description|material)/i.test(cell)),
     )
     const header = headerIndex >= 0 ? grid[headerIndex] : []
     const slColumn = findColumn(header, [/\b(s\/?no|sl|item)\b/])
@@ -149,6 +197,17 @@ export function parseIndraTables(html: string): IndraTableRow[] {
   return rows
 }
 
-export function parseIndraScan(htmlTables: string[]): IndraTableRow[] {
-  return htmlTables.flatMap((table) => parseIndraTables(table))
+export function parseIndraTables(html: string): IndraTableRow[] {
+  return parseGrids(parseTables(html))
+}
+
+export function parseMarkdownTablesToRows(markdown: string): IndraTableRow[] {
+  return parseGrids(parseMarkdownTables(markdown))
+}
+
+export function parseIndraScan(htmlTables: string[], markdown = ''): IndraTableRow[] {
+  return parseGrids([
+    ...htmlTables.flatMap((table) => parseTables(table)),
+    ...parseMarkdownTables(markdown),
+  ])
 }

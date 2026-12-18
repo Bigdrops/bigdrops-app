@@ -125,6 +125,8 @@ export async function router(req: Request): Promise<Response> {
         mod = await import('./api/bolu-save')
       } else if (routeName === 'bolu-provider-config') {
         mod = await import('./api/bolu-provider-config')
+      } else if (routeName === 'bolu-parse') {
+        mod = await import('./api/bolu-parse')
       } else if (routeName === 'ai-usage') {
         mod = await import('./api/ai-usage')
       } else if (routeName === 'edit-payment-caption') {

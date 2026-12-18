@@ -40,7 +40,7 @@ import { supabase } from '@/supabase'
 import { deriveConversationTitle } from '@/lib/ai-assistant/bolu-titles'
 import type { BoluReadAuthorization, BoluWriteAuthorization } from '@/lib/ai-assistant/bolu-data'
 import type { IndraTableRow } from '@/lib/ai-assistant/attachments/tableRows'
-import { isAndroidNative } from '@/lib/native/capacitor'
+import type { ReaderProvenance } from '@/lib/ai-assistant/attachments/readerRouter'
 import type { BoluChatWorkspaceProps, ProductionBoluMessage, ViewportId } from './types'
 
 import './assistant-chat.css'
@@ -403,9 +403,14 @@ export function BoluChatWorkspace({
     },
   })
 
-  // Android-only on-device attachment rows. Web never renders these controls.
+  // Attachment rows and reader provenance from the routed attachment flow.
   const [attachmentRows, setAttachmentRows] = useState<IndraTableRow[]>([])
-  const androidAttachments = isAndroidNative()
+  const [attachmentProvenance, setAttachmentProvenance] = useState<ReaderProvenance | null>(null)
+
+  const clearAttachmentRows = useCallback(() => {
+    setAttachmentRows([])
+    setAttachmentProvenance(null)
+  }, [])
 
   // Bounded fallback countdown: only free, untried models are switched to
   // automatically, and only while the per-send cap allows it.
@@ -887,14 +892,16 @@ export function BoluChatWorkspace({
       narration={narrationControls}
       suggestions={isStarter ? suggestions : []}
       confirmationSlot={
-        androidAttachments && attachmentRows.length > 0 ? (
+        attachmentRows.length > 0 ? (
           <BoluAttachmentConfirmation
             rows={attachmentRows}
+            reader={attachmentProvenance?.reader}
+            fallbackReason={attachmentProvenance?.fallbackReason}
             onChange={setAttachmentRows}
-            onCancel={() => setAttachmentRows([])}
+            onCancel={clearAttachmentRows}
             onConfirm={() => {
               confirmAttachmentRows(attachmentRows)
-              setAttachmentRows([])
+              clearAttachmentRows()
             }}
           />
         ) : null
@@ -920,9 +927,13 @@ export function BoluChatWorkspace({
       onKeyDown={handleKeyDown}
       onStop={stopStreaming}
       attachmentSlot={
-        androidAttachments ? (
-          <BoluAttachmentComposerControl onComplete={setAttachmentRows} />
-        ) : null
+        <BoluAttachmentComposerControl
+          onComplete={(rows, provenance) => {
+            setAttachmentRows(rows)
+            setAttachmentProvenance(provenance ?? null)
+          }}
+          tenantId={resolvedTenantId}
+        />
       }
     />
   )
