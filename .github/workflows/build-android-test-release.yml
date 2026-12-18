@@ -384,6 +384,7 @@ jobs:
           # resolves against https://localhost and serves as index.html.
           # Public base URL only: no provider, encryption or service-role key.
           VITE_API_URL: ${{ secrets.VITE_API_URL }}
+          VITE_R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
           # ponytail: full remote URL form matches releaseDiscovery regex and
           # .env.example; bare github.repository (owner/repo) would not parse.
           VITE_GIT_REPO: https://github.com/${{ github.repository }}.git
@@ -554,6 +555,142 @@ jobs:
             echo "✅ Created tag $TAG → $BUILD_SHA"
           fi
 
+      # ── 21a. Evaluate policy state before any upload or publication ────
+      # Read-only decision: a rejected or conflicting version stops before
+      # any R2 upload, release publication, or database write.
+      - name: Evaluate release policy state
+        id: policy_gate
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
+          IDS_FILE: ${{ steps.notes.outputs.ids_file }}
+          BUILD_SHA: ${{ steps.meta.outputs.build_sha }}
+          RELEASE_TAG: ${{ steps.release_tag.outputs.tag_name }}
+          LEDGER_FILE: ${{ steps.ledger.outputs.ledger_file }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+          APK_NAME: ${{ steps.find-apk.outputs.apk_name }}
+          APK_SHA256: ${{ steps.find-apk.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "::error::Missing Supabase secrets. Cannot verify app_release_policy."
+            exit 1
+          fi
+          if [ -z "${R2_PUBLIC_BASE_URL:-}" ]; then
+            echo "::error::Missing R2_PUBLIC_BASE_URL secret. Cannot build the public APK URL."
+            exit 1
+          fi
+          RELEASE_TITLE="BIGDROPS test release ${VERSION_NAME} (${RELEASE_TAG})"
+          CLEAN_SUPABASE_URL="${SUPABASE_URL%/}"
+          PUBLIC_APK_URL="${R2_PUBLIC_BASE_URL%/}/${APK_NAME}"
+          ISO_NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          # Read-only GET of the single policy row.
+          CURRENT_JSON="$RUNNER_TEMP/policy-current.json"
+          HTTP=$(curl -s -o "$CURRENT_JSON" -w "%{http_code}" \
+            "${CLEAN_SUPABASE_URL}/rest/v1/app_release_policy?id=eq.1" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY")
+          if [ "$HTTP" -lt 200 ] || [ "$HTTP" -ge 300 ]; then
+            echo "::error::Could not read app_release_policy (HTTP $HTTP)."
+            cat "$CURRENT_JSON" || true
+            exit 1
+          fi
+
+          # Proposed record: not yet verified; verification flags set below.
+          bun scripts/release/releaseGate.mjs record \
+            --sha "$BUILD_SHA" --version-code "$VERSION_CODE" \
+            --version-name "$VERSION_NAME" --tag "$RELEASE_TAG" \
+            --ids-file "$IDS_FILE" --notes-file "$NOTES_FILE" \
+            --web-release-url "$PUBLIC_APK_URL" \
+            --release-title "$RELEASE_TITLE" --release-notes-file "$NOTES_FILE" \
+            --apk-asset-name "$APK_NAME" --apk-sha256 "$APK_SHA256" \
+            --apk-asset-prefix "BOUXRE-release-" \
+            --asset-verified false --policy-verified false \
+            --published-at "$ISO_NOW" --out "$RUNNER_TEMP/proposed.json" >/dev/null
+
+          # shellcheck disable=SC2086
+          ACTION=$(bun scripts/release/releaseGate.mjs evaluate-policy \
+            --current "$CURRENT_JSON" --proposed "$RUNNER_TEMP/proposed.json" \
+            --ledger "$LEDGER_FILE")
+          echo "policy_action=$ACTION" >> "$GITHUB_OUTPUT"
+          echo "Policy decision: $ACTION"
+
+          # A lower proposed version is rejected. Equal version with different
+          # metadata is a conflict. Both stop before any upload or write.
+          if [ "$ACTION" = "reject" ] || [ "$ACTION" = "conflict" ]; then
+            echo "::error::Policy state check failed ($ACTION). Refusing to publish."
+            exit 1
+          fi
+
+          echo "public_apk_url=$PUBLIC_APK_URL" >> "$GITHUB_OUTPUT"
+          echo "iso_now=$ISO_NOW" >> "$GITHUB_OUTPUT"
+
+      # ── 21b. Upload APK to Cloudflare R2 ────────────────────────────────
+      # R2 hosts the active APK for direct in-app updates. This runs BEFORE
+      # the GitHub Release is created so a failed external upload never
+      # publishes a release without its consumed-ids.json ledger.
+      - name: Upload APK to Cloudflare R2
+        if: steps.policy_gate.outputs.policy_action != 'noop'
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          APK_NAME: ${{ steps.find-apk.outputs.apk_name }}
+          APK_PATH: ${{ steps.find-apk.outputs.apk_path }}
+        run: |
+          set -euo pipefail
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+            echo "::error::Missing Cloudflare R2 secrets (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET)."
+            exit 1
+          fi
+          ENDPOINT_URL="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          aws s3 cp "$APK_PATH" "s3://${R2_BUCKET}/${APK_NAME}" \
+            --endpoint-url "$ENDPOINT_URL" \
+            --content-type "application/vnd.android.package-archive" \
+            --cache-control "public, max-age=31536000, immutable"
+          aws s3 cp "$APK_PATH" "s3://${R2_BUCKET}/BOUXRE-latest.apk" \
+            --endpoint-url "$ENDPOINT_URL" \
+            --content-type "application/vnd.android.package-archive" \
+            --cache-control "no-cache, max-age=0, must-revalidate"
+          echo "✅ Uploaded APK to Cloudflare R2: $APK_NAME and BOUXRE-latest.apk"
+
+      # ── 21c. Verify R2 public APK asset before release publication ──────
+      - name: Verify downloadable APK asset (R2)
+        env:
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+          APK_NAME: ${{ steps.find-apk.outputs.apk_name }}
+          APK_SHA256: ${{ steps.find-apk.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_PUBLIC_BASE_URL:-}" ]; then
+            echo "::error::Missing R2_PUBLIC_BASE_URL secret."
+            exit 1
+          fi
+          PUBLIC_APK_URL="${R2_PUBLIC_BASE_URL%/}/${APK_NAME}"
+          # No Authorization header: verify what an end user can actually fetch.
+          # -L follows redirects; --max-time bounds a hung endpoint.
+          BODY_FILE="$RUNNER_TEMP/apk-probe.bin"
+          META_FILE="$RUNNER_TEMP/apk-probe.meta"
+          curl -sL --max-time 60 -o "$BODY_FILE" \
+            -w '%{http_code}\n%{content_type}\n' "$PUBLIC_APK_URL" \
+            > "$META_FILE" 2>/dev/null || true
+          HTTP=$(sed -n '1p' "$META_FILE")
+          CT=$(sed -n '2p' "$META_FILE")
+          BYTES=$(wc -c < "$BODY_FILE" | tr -d ' ')
+          HOSTED_DIGEST=$(sha256sum "$BODY_FILE" 2>/dev/null | awk '{print $1}' || true)
+          echo "Asset probe: HTTP $HTTP, content-type $CT, $BYTES bytes, sha256=$HOSTED_DIGEST"
+          bun scripts/release/releaseGate.mjs verify-asset \
+            --http-code "$HTTP" --content-type "$CT" --bytes "$BYTES" \
+            --expected-sha256 "$APK_SHA256" --actual-sha256 "$HOSTED_DIGEST"
+
       # ── 22. Reconcile / publish GitHub Release (publication artifact) ──
       # An existing release is not assumed valid: its tag SHA, title, notes,
       # APK asset and consumed-ids.json are verified against this build before
@@ -641,124 +778,14 @@ jobs:
           echo "release_title=$EXPECTED_TITLE" >> "$GITHUB_OUTPUT"
           echo "notes_hash=$EXPECTED_NOTES_HASH" >> "$GITHUB_OUTPUT"
 
-      # ── 23. Evaluate policy state before any consumption ───────────────
-      - name: Evaluate release policy state
-        id: policy_gate
+      # ── 23c. Verify GitHub Release APK asset (tag-triggered retries) ───
+      - name: Verify GitHub Release APK asset
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
-          NOTES_FILE: ${{ steps.notes.outputs.notes_file }}
-          IDS_FILE: ${{ steps.notes.outputs.ids_file }}
-          BUILD_SHA: ${{ steps.meta.outputs.build_sha }}
-          RELEASE_TAG: ${{ steps.release_tag.outputs.tag_name }}
-          LEDGER_FILE: ${{ steps.ledger.outputs.ledger_file }}
-          RELEASE_TITLE: ${{ steps.release.outputs.release_title }}
-          APK_NAME: ${{ steps.find-apk.outputs.apk_name }}
           APK_SHA256: ${{ steps.find-apk.outputs.apk_sha256 }}
         run: |
           set -euo pipefail
-          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            echo "::error::Missing Supabase secrets. Cannot verify app_release_policy."
-            exit 1
-          fi
-          CLEAN_SUPABASE_URL="${SUPABASE_URL%/}"
-          PUBLIC_APK_URL="${CLEAN_SUPABASE_URL}/storage/v1/object/public/app-releases/${APK_NAME}"
-          ISO_NOW=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          # Read-only GET of the single policy row.
-          CURRENT_JSON="$RUNNER_TEMP/policy-current.json"
-          HTTP=$(curl -s -o "$CURRENT_JSON" -w "%{http_code}" \
-            "${CLEAN_SUPABASE_URL}/rest/v1/app_release_policy?id=eq.1" \
-            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY")
-          if [ "$HTTP" -lt 200 ] || [ "$HTTP" -ge 300 ]; then
-            echo "::error::Could not read app_release_policy (HTTP $HTTP)."
-            cat "$CURRENT_JSON" || true
-            exit 1
-          fi
-
-          # Proposed record: not yet verified; verification flags set below.
-          bun scripts/release/releaseGate.mjs record \
-            --sha "$BUILD_SHA" --version-code "$VERSION_CODE" \
-            --version-name "$VERSION_NAME" --tag "$RELEASE_TAG" \
-            --ids-file "$IDS_FILE" --notes-file "$NOTES_FILE" \
-            --web-release-url "$PUBLIC_APK_URL" \
-            --release-title "$RELEASE_TITLE" --release-notes-file "$NOTES_FILE" \
-            --apk-asset-name "$APK_NAME" --apk-sha256 "$APK_SHA256" \
-            --apk-asset-prefix "BOUXRE-release-" \
-            --asset-verified false --policy-verified false \
-            --published-at "$ISO_NOW" --out "$RUNNER_TEMP/proposed.json" >/dev/null
-
-          # shellcheck disable=SC2086
-          ACTION=$(bun scripts/release/releaseGate.mjs evaluate-policy \
-            --current "$CURRENT_JSON" --proposed "$RUNNER_TEMP/proposed.json" \
-            --ledger "$LEDGER_FILE")
-          echo "policy_action=$ACTION" >> "$GITHUB_OUTPUT"
-          echo "Policy decision: $ACTION"
-
-          # A lower proposed version is rejected. Equal version with different
-          # metadata is a conflict. Both stop before any upload or write.
-          if [ "$ACTION" = "reject" ] || [ "$ACTION" = "conflict" ]; then
-            echo "::error::Policy state check failed ($ACTION). Refusing to publish."
-            exit 1
-          fi
-
-          echo "public_apk_url=$PUBLIC_APK_URL" >> "$GITHUB_OUTPUT"
-          echo "iso_now=$ISO_NOW" >> "$GITHUB_OUTPUT"
-
-      # ── 23b. Upload APK to Supabase Storage ────────────────────────────
-      - name: Upload APK to Supabase Storage
-        if: steps.policy_gate.outputs.policy_action != 'noop'
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
-          APK_NAME: ${{ steps.find-apk.outputs.apk_name }}
-          APK_PATH: ${{ steps.find-apk.outputs.apk_path }}
-        run: |
-          set -euo pipefail
-          CLEAN_SUPABASE_URL="${SUPABASE_URL%/}"
-          UPLOAD_URL="${CLEAN_SUPABASE_URL}/storage/v1/object/app-releases/${APK_NAME}"
-          UPLOAD_HTTP_CODE=$(curl -s -o /tmp/upload_response.json -w "%{http_code}" -X POST "$UPLOAD_URL" \
-            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "Content-Type: application/vnd.android.package-archive" \
-            -H "x-upsert: true" \
-            --data-binary "@$APK_PATH")
-          if [ "$UPLOAD_HTTP_CODE" -ge 200 ] && [ "$UPLOAD_HTTP_CODE" -lt 300 ]; then
-            echo "✅ Uploaded APK to Supabase Storage: $APK_NAME"
-          else
-            echo "::error::Supabase Storage upload failed with HTTP status $UPLOAD_HTTP_CODE"
-            cat /tmp/upload_response.json 2>/dev/null || true
-            exit 1
-          fi
-
-      # ── 23c. Verify downloadable asset (unauthenticated GET) ───────────
-      - name: Verify downloadable APK asset
-        env:
-          PUBLIC_APK_URL: ${{ steps.policy_gate.outputs.public_apk_url }}
-          APK_SHA256: ${{ steps.find-apk.outputs.apk_sha256 }}
-        run: |
-          set -euo pipefail
-          # No Authorization header: verify what an end user can actually fetch.
-          # -L follows redirects; --max-time bounds a hung endpoint.
-          BODY_FILE="$RUNNER_TEMP/apk-probe.bin"
-          META_FILE="$RUNNER_TEMP/apk-probe.meta"
-          curl -sL --max-time 60 -o "$BODY_FILE" \
-            -w '%{http_code}\n%{content_type}\n' "$PUBLIC_APK_URL" \
-            > "$META_FILE" 2>/dev/null || true
-          HTTP=$(sed -n '1p' "$META_FILE")
-          CT=$(sed -n '2p' "$META_FILE")
-          BYTES=$(wc -c < "$BODY_FILE" | tr -d ' ')
-          HOSTED_DIGEST=$(sha256sum "$BODY_FILE" 2>/dev/null | awk '{print $1}' || true)
-          echo "Asset probe: HTTP $HTTP, content-type $CT, $BYTES bytes, sha256=$HOSTED_DIGEST"
-          bun scripts/release/releaseGate.mjs verify-asset \
-            --http-code "$HTTP" --content-type "$CT" --bytes "$BYTES" \
-            --expected-sha256 "$APK_SHA256" --actual-sha256 "$HOSTED_DIGEST"
-
-          # On a retry, also verify the GitHub Release APK asset itself is
+          # The R2 public asset was already verified before release publication.
+          # On a tag-triggered retry, also verify the GitHub Release APK asset.
           # downloadable and carries this build's short SHA in its name.
           if [ "${{ steps.release_tag.outputs.is_tag_run }}" = "true" ]; then
             RELEASE_TAG="${{ steps.release_tag.outputs.tag_name }}"
@@ -953,89 +980,67 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      # ── 23h. Enforce two-APK Supabase Storage retention ─────────────────
-      # The authoritative historical APK archive is GitHub Releases. Supabase
-      # Storage retains at most two APK objects: the active release APK and the
-      # immediately preceding release APK (expired after 14 days).
-      # Deletions run ONLY after unauthenticated GET + SHA-256 verification,
-      # policy PATCH read-back, and GitHub Release asset verification have all
-      # succeeded.
-      - name: Enforce two-APK Supabase Storage retention
+      # ── 23h. Cloudflare R2 retention cleanup ────────────────────────────
+      # The authoritative historical APK archive is GitHub Releases. R2 keeps
+      # the active release APK and BOUXRE-latest.apk, and removes only
+      # BOUXRE-release-*.apk objects older than 48 hours.
+      # This runs after the release is verified and published. Cleanup errors
+      # emit a warning and exit 0 so a published release is not marked failed.
+      - name: Clean up stale APK objects in Cloudflare R2
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
           APK_NAME: ${{ steps.find-apk.outputs.apk_name }}
-          LEDGER_FILE: ${{ steps.ledger.outputs.ledger_file }}
         run: |
-          set -euo pipefail
-          CLEAN_SUPABASE_URL="${SUPABASE_URL%/}"
-          PRE_OBJECTS_FILE="$RUNNER_TEMP/storage_objects_pre.json"
-          PLAN_FILE="$RUNNER_TEMP/retention_plan.json"
-          POST_OBJECTS_FILE="$RUNNER_TEMP/storage_objects_post.json"
-
-          # 1. List current objects in app-releases bucket
-          HTTP_CODE=$(curl -s -o "$PRE_OBJECTS_FILE" -w "%{http_code}" \
-            -X POST "${CLEAN_SUPABASE_URL}/storage/v1/object/list/app-releases" \
-            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "Content-Type: application/json" \
-            -d '{"prefix": "", "limit": 100, "offset": 0, "sortBy": {"column": "name", "order": "asc"}}')
-
-          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
-            echo "::error::Failed to list objects in app-releases storage bucket (HTTP $HTTP_CODE)."
-            cat "$PRE_OBJECTS_FILE" 2>/dev/null || true
-            exit 1
-          fi
-
-          # 2. Plan retention using releaseGate helper
-          bun scripts/release/releaseGate.mjs plan-storage-retention \
-            --objects "$PRE_OBJECTS_FILE" \
-            --ledger "$LEDGER_FILE" \
-            --version-code "$VERSION_CODE" \
-            --verified true \
-            --out "$PLAN_FILE"
-
-          DELETE_COUNT=$(jq '.deleteNames | length' "$PLAN_FILE")
-          KEEP_COUNT=$(jq '.keepNames | length' "$PLAN_FILE")
-          echo "Retention plan: keeping $KEEP_COUNT APK(s), deleting $DELETE_COUNT stale APK(s)."
-          cat "$PLAN_FILE"
-
-          # 3. Delete stale objects if any
-          if [ "$DELETE_COUNT" -gt 0 ]; then
-            DELETE_PAYLOAD=$(jq '{prefixes: .deleteNames}' "$PLAN_FILE")
-            DEL_HTTP_CODE=$(curl -s -o /tmp/storage_delete_res.json -w "%{http_code}" \
-              -X DELETE "${CLEAN_SUPABASE_URL}/storage/v1/object/app-releases" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Content-Type: application/json" \
-              -d "$DELETE_PAYLOAD")
-
-            if [ "$DEL_HTTP_CODE" -lt 200 ] || [ "$DEL_HTTP_CODE" -ge 300 ]; then
-              echo "::error::Failed to delete stale objects from app-releases (HTTP $DEL_HTTP_CODE)."
-              cat /tmp/storage_delete_res.json 2>/dev/null || true
+          set -uo pipefail
+          if ! (
+            set -euo pipefail
+            if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_BUCKET" ] || [ -z "$AWS_ACCESS_KEY_ID" ] || [ -z "$AWS_SECRET_ACCESS_KEY" ]; then
+              echo "Missing Cloudflare R2 secrets."
               exit 1
             fi
-            echo "Stale objects deleted successfully."
+            ENDPOINT_URL="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+            OBJECTS_FILE="$RUNNER_TEMP/r2_objects.json"
+            aws s3api list-objects-v2 \
+              --bucket "$R2_BUCKET" \
+              --endpoint-url "$ENDPOINT_URL" \
+              --query 'Contents[].{Key:Key,LastModified:LastModified}' \
+              --output json > "$OBJECTS_FILE"
+
+            CUTOFF_MS="$(date -u +%s)000"
+            DELETE_KEYS=$(bun -e '
+              const fs = require("node:fs");
+              const raw = fs.readFileSync(process.argv[1], "utf8").trim();
+              const items = raw ? (JSON.parse(raw) || []) : [];
+              const cutoff = Number(process.argv[2]) - 48 * 60 * 60 * 1000;
+              const protectedKeys = new Set(process.argv.slice(3));
+              const keys = [];
+              for (const item of items) {
+                const key = String(item.Key || "");
+                if (!/^BOUXRE-release-.*\.apk$/.test(key)) continue;
+                if (protectedKeys.has(key)) continue;
+                const t = new Date(item.LastModified).getTime();
+                if (!Number.isFinite(t) || t >= cutoff) continue;
+                keys.push(key);
+              }
+              process.stdout.write(keys.join("\n"));
+            ' "$OBJECTS_FILE" "$CUTOFF_MS" "$APK_NAME" "BOUXRE-latest.apk")
+
+            if [ -n "$DELETE_KEYS" ]; then
+              while IFS= read -r key; do
+                [ -z "$key" ] && continue
+                aws s3 rm "s3://${R2_BUCKET}/${key}" --endpoint-url "$ENDPOINT_URL"
+                echo "Deleted stale APK object: $key"
+              done <<< "$DELETE_KEYS"
+            else
+              echo "No stale BOUXRE-release-*.apk objects older than 48 hours."
+            fi
+          ); then
+            echo "::warning::Cloudflare R2 retention cleanup failed; stale APK objects may remain. The release is unaffected."
           fi
-
-          # 4. List objects again to verify final retention invariant
-          POST_HTTP_CODE=$(curl -s -o "$POST_OBJECTS_FILE" -w "%{http_code}" \
-            -X POST "${CLEAN_SUPABASE_URL}/storage/v1/object/list/app-releases" \
-            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "Content-Type: application/json" \
-            -d '{"prefix": "", "limit": 100, "offset": 0, "sortBy": {"column": "name", "order": "asc"}}')
-
-          if [ "$POST_HTTP_CODE" -lt 200 ] || [ "$POST_HTTP_CODE" -ge 300 ]; then
-            echo "::error::Failed to list post-retention objects (HTTP $POST_HTTP_CODE)."
-            exit 1
-          fi
-
-          EXPECTED_KEEP=$(jq -r '.keepNames | join(",")' "$PLAN_FILE")
-          bun scripts/release/releaseGate.mjs verify-storage-retention \
-            --objects "$POST_OBJECTS_FILE" \
-            --expected-keep "$EXPECTED_KEEP" \
-            --latest "$APK_NAME"
-
-          echo "✅ Two-APK Supabase Storage retention invariant verified successfully."
+          exit 0

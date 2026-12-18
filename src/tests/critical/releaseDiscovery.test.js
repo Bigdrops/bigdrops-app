@@ -21,6 +21,14 @@ test('isDirectApkUrl recognizes Supabase Storage and direct APK URLs', () => {
     true,
   )
   assert.equal(
+    isDirectApkUrl('https://pub-1234abcd5678.r2.dev/BOUXRE-release-1.0.40-run40-abc1234.apk'),
+    true,
+  )
+  assert.equal(
+    isDirectApkUrl('https://pub-1234abcd5678.r2.dev/BOUXRE-latest.apk'),
+    true,
+  )
+  assert.equal(
     isDirectApkUrl('https://github.com/Bigdrops/bigdrops-app/releases/tag/v1.0.24'),
     false,
   )
@@ -67,6 +75,23 @@ test('buildDirectPolicyRelease returns complete ApprovedRelease for direct APK U
   assert.equal(release?.assets[0].name, 'bouxre-latest.apk')
   assert.equal(release?.assets[0].downloadUrl, policy.webReleaseUrl)
   assert.equal(release?.assets[0].sizeBytes, null)
+})
+
+test('buildDirectPolicyRelease accepts an R2-hosted direct APK URL', () => {
+  const policy = {
+    versionCode: 1040,
+    versionName: '1.0.40',
+    webReleaseUrl: 'https://pub-1234abcd5678.r2.dev/BOUXRE-release-1.0.40-run40-abc1234.apk',
+    apkAssetPrefix: 'BOUXRE-release-',
+    effectiveAtMs: 1766000000000,
+  }
+
+  const release = buildDirectPolicyRelease(policy)
+  assert.notEqual(release, null)
+  assert.equal(release?.versionCode, 1040)
+  assert.equal(release?.webUrl, policy.webReleaseUrl)
+  assert.equal(release?.assets[0].name, 'BOUXRE-release-1.0.40-run40-abc1234.apk')
+  assert.equal(release?.assets[0].downloadUrl, policy.webReleaseUrl)
 })
 
 test('buildDirectPolicyRelease returns null for non-APK web release URLs to allow fallback', () => {

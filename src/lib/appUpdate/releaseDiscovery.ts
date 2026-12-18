@@ -50,9 +50,20 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+/** Returns the configured R2 public hostname, or null when unset/invalid. */
+function configuredR2Host(): string | null {
+  const raw = import.meta.env?.VITE_R2_PUBLIC_BASE_URL
+  if (!isNonEmptyString(raw)) return null
+  try {
+    return new URL(raw.trim()).hostname.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
 /**
  * Detects whether a URL points directly to an installable APK file
- * (e.g. Supabase Storage public URL or direct CDN link).
+ * (Cloudflare R2 public URL, Supabase Storage public URL, or direct CDN link).
  */
 export function isDirectApkUrl(url: string | null | undefined): boolean {
   if (!url || typeof url !== 'string') return false
@@ -60,9 +71,16 @@ export function isDirectApkUrl(url: string | null | undefined): boolean {
   if (!/^https:\/\//i.test(trimmed)) return false
   try {
     const parsed = new URL(trimmed)
+    const hostname = parsed.hostname.toLowerCase()
     const pathname = parsed.pathname.toLowerCase()
+    const r2Host = configuredR2Host()
+    const isR2Host =
+      hostname === 'r2.dev' ||
+      hostname.endsWith('.r2.dev') ||
+      (r2Host !== null && hostname === r2Host)
     return (
       pathname.endsWith('.apk') ||
+      isR2Host ||
       pathname.includes('/storage/v1/object/public/app-releases/')
     )
   } catch {
