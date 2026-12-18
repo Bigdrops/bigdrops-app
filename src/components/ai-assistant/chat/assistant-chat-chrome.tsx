@@ -16,6 +16,7 @@ export function AssistantHeader({
   showContext = true,
   showRailToggle = false,
   isMobile = false,
+  hasUnseenPreview = false,
 }: {
   modelPill?: ReactNode
   subtitle?: string
@@ -28,6 +29,7 @@ export function AssistantHeader({
   onExportJson?: () => void
   contextOpen: boolean
   showContext?: boolean
+  hasUnseenPreview?: boolean
   showRailToggle?: boolean
   isMobile?: boolean
 }) {
@@ -88,13 +90,19 @@ export function AssistantHeader({
         {showContext ? (
           <button
             type="button"
-            className="p-2 rounded-lg text-[var(--ac-muted)] hover:text-[var(--ac-ink)] hover:bg-[var(--ac-muted-surface)] transition"
-            aria-label="Toggle document artifact panel"
-            title={contextOpen ? 'Hide document panel' : 'Show document panel'}
+            className={"relative p-2 rounded-lg text-[var(--ac-muted)] hover:text-[var(--ac-ink)] hover:bg-[var(--ac-muted-surface)] transition" + (hasUnseenPreview ? " ring-2 ring-[var(--ac-primary)]/40" : "")}
+            aria-label={hasUnseenPreview ? "Open Document Preview \u2014 draft updated" : "Open Document Preview"}
+            title={hasUnseenPreview ? "Show document panel: draft updated" : "Show document panel"}
             aria-pressed={contextOpen}
             onClick={onOpenContext}
           >
             <PanelRight className="size-4" aria-hidden="true" />
+            {hasUnseenPreview ? (
+              <span
+                className="absolute right-1 top-1 size-2 rounded-full bg-[var(--ac-primary)] ring-2 ring-[var(--ac-surface)] motion-safe:animate-pulse"
+                aria-hidden="true"
+              />
+            ) : null}
           </button>
         ) : null}
 
@@ -191,12 +199,18 @@ export function AssistantHeader({
         {showContext ? (
           <button
             type="button"
-            className="p-1.5 rounded-lg text-[var(--ac-muted)] hover:text-[var(--ac-ink)] hover:bg-[var(--ac-muted-surface)] transition"
-            aria-label="Toggle document artifact panel"
+            className={"relative p-1.5 rounded-lg text-[var(--ac-muted)] hover:text-[var(--ac-ink)] hover:bg-[var(--ac-muted-surface)] transition" + (hasUnseenPreview ? " ring-2 ring-[var(--ac-primary)]/40" : "")}
+            aria-label={hasUnseenPreview ? "Open Document Preview \u2014 draft updated" : "Open Document Preview"}
             aria-pressed={contextOpen}
             onClick={onOpenContext}
           >
             <PanelRight className="size-4" aria-hidden="true" />
+            {hasUnseenPreview ? (
+              <span
+                className="absolute right-1 top-1 size-2 rounded-full bg-[var(--ac-primary)] ring-2 ring-[var(--ac-surface)] motion-safe:animate-pulse"
+                aria-hidden="true"
+              />
+            ) : null}
           </button>
         ) : null}
 

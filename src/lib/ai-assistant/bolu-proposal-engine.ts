@@ -195,7 +195,7 @@ function parseFollowUpChips(raw: unknown): string[] {
   for (const entry of raw) {
     if (typeof entry !== 'string') continue
     const clean = stripDashes(entry.trim())
-    if (!clean || chips.includes(clean)) continue
+    if (!clean || clean.length > 120 || chips.includes(clean)) continue
     chips.push(clean)
     if (chips.length >= 3) break
   }

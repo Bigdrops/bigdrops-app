@@ -22,7 +22,7 @@ import { useBoluInteractionPreferences } from '@/hooks/useBoluInteractionPrefere
 import { useBoluChatInteractions } from '@/hooks/useBoluChatInteractions'
 import { useBoluResponseHaptics } from '@/hooks/useBoluResponseHaptics'
 import { exportChatAsMarkdown, exportChatAsJson, copyConversationToClipboard } from '@/lib/ai-assistant/bolu-export'
-import { getConversationStarters, generateContextualFollowUps } from '@/lib/ai-assistant/bolu-suggestions'
+import { getConversationStarters, resolveBoluFollowUps } from '@/lib/ai-assistant/bolu-suggestions'
 import {
   createAutoSwitchTracker,
   recordAttempt,
@@ -65,6 +65,34 @@ function detectViewport(): ViewportId {
 
 /** A reader this close to the end still counts as following the thread. */
 const SCROLL_PIN_THRESHOLD = 80
+
+/**
+ * Computes a stable string key for the current active draft proposal.
+ * Returns null when there is no actionable draft.
+ * Exported for unit testing; pure function with no side effects.
+ */
+export function getDraftPreviewKey(activeProposal: { status: string; payload?: any; updatedAt?: string } | null): string | null {
+  if (!activeProposal || !('payload' in activeProposal)) return null
+  if (activeProposal.status !== 'pending_approval' && activeProposal.status !== 'approved_pending_save') return null
+  const p = activeProposal.payload
+  return [
+    activeProposal.status,
+    p?.client_name || '',
+    p?.title || '',
+    ...(p?.items?.map((it: any) => [it.description, it.quantity, it.unit_price]).flat() || []),
+    ...(p?.extra_charges?.map((ec: any) => [ec.name, ec.amount, ec.withTax]).flat() || []),
+    activeProposal.updatedAt || '',
+  ].join('|')
+}
+
+/**
+ * Returns true when a preview dot should be shown: a draft key exists, the
+ * user has not seen this exact version of the draft, and the panel is closed.
+ * Exported for unit testing; pure function with no side effects.
+ */
+export function isPreviewUnseen(previewKey: string | null, seenPreviewKey: string | null, panelOpen: boolean): boolean {
+  return previewKey !== null && previewKey !== seenPreviewKey && !panelOpen
+}
 
 interface SavedThreadScroll {
   top: number
@@ -136,7 +164,11 @@ export function BoluChatWorkspace({
   const [mobileRailOpen, setMobileRailOpen] = useState(false)
   const [panelOpen, setPanelOpen] = useState(false)
 
-  // Live provider connection & model selection state (Default is Auto mode: null or connectionId === 'auto')
+  // Unseen preview state for Document Preview panel
+  const [seenPreviewKey, setSeenPreviewKey] = useState<string | null>(null)
+  const [hasUnseenPreview, setHasUnseenPreview] = useState(false)
+
+  // Live provider connection & model selection state
   const [activeProvider, setActiveProvider] = useState<ActiveModelInfo | null>(null)
   const [activeResolvedModel, setActiveResolvedModel] = useState<string | null>(null)
   const [connections, setConnections] = useState<PublicConnection[]>([])
@@ -152,8 +184,6 @@ export function BoluChatWorkspace({
       return null
     }
   })
-
-  // Manual fallback negotiation state
   const [negotiation, setNegotiation] = useState<{
     failedModelName: string
     countdown: AutoSwitchCountdown
@@ -483,6 +513,31 @@ export function BoluChatWorkspace({
     if (actionable && viewport !== 'fold-closed') setPanelOpen(true)
   }, [activeProposal, viewport])
 
+  // Unseen preview state: compute a deterministic key from the active draft
+  // Only document proposals (create/modify) have payload/updatedAt; skip advance-config
+  const previewKey = useMemo(() => getDraftPreviewKey(
+    activeProposal as { status: string; payload?: any; updatedAt?: string } | null,
+  ), [activeProposal])
+
+  // Reset unseen state when switching or clearing threads
+  useEffect(() => {
+    setSeenPreviewKey(null)
+    setHasUnseenPreview(false)
+  }, [activeConversationId])
+
+  // Update hasUnseenPreview when previewKey changes
+  useEffect(() => {
+    setHasUnseenPreview(isPreviewUnseen(previewKey, seenPreviewKey, panelOpen))
+  }, [previewKey, seenPreviewKey, panelOpen])
+
+  // When user opens Document Preview, mark the current draft as seen
+  useEffect(() => {
+    if (panelOpen && previewKey) {
+      setSeenPreviewKey(previewKey)
+      setHasUnseenPreview(false)
+    }
+  }, [panelOpen, previewKey])
+
   useEffect(() => {
     if (!gate1HighlightOpId) return
     if (viewport === 'fold-closed') setPanelOpen(true)
@@ -545,17 +600,7 @@ export function BoluChatWorkspace({
         module: pageContext?.origin.module,
       })
     }
-    const latestAssistant = [...messages]
-      .reverse()
-      .find((m) => m.role === 'assistant' && m.status === 'completed')
-    const metaChips = (latestAssistant?.metadata as { followUpChips?: unknown } | undefined)?.followUpChips
-    if (Array.isArray(metaChips) && metaChips.length > 0) {
-      return metaChips.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).slice(0, 3)
-    }
-    if (activeProposal?.followUpChips && activeProposal.followUpChips.length > 0) {
-      return activeProposal.followUpChips.slice(0, 3)
-    }
-    return generateContextualFollowUps({
+    return resolveBoluFollowUps({
       messages,
       activeProposal,
       pageContext,
@@ -800,6 +845,7 @@ export function BoluChatWorkspace({
       showContext={true}
       showRailToggle={viewport === 'fold-closed' || viewport === 'fold-open'}
       isMobile={viewport === 'fold-closed'}
+      hasUnseenPreview={hasUnseenPreview}
     />
   )
 

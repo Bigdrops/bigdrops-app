@@ -429,44 +429,7 @@ export function AssistantThread({
                   </div>
                 ) : null}
 
-                {/* Two-Gate Proposal Card */}
-                {message.proposal ? (
-                  <div className="ac-cards my-2">
-                    <ProposalCardView
-                      proposal={message.proposal}
-                      onApproveGate1={() => onApproveGate1?.(message.proposal!.opId)}
-                      onRejectGate1={() => onRejectGate1?.(message.proposal!.opId)}
-                      onConfirmGate2={() => onConfirmGate2?.(message.proposal!.opId)}
-                      onCancelGate2={() => onCancelGate2?.(message.proposal!.opId)}
-                      onSearchClients={
-                        onSearchClients
-                          ? (term) => onSearchClients(message.proposal!.opId, term)
-                          : undefined
-                      }
-                      onSelectClient={
-                        onSelectClient
-                          ? (client) => onSelectClient(message.proposal!.opId, client)
-                          : undefined
-                      }
-                      onCreateClient={
-                        onCreateClient
-                          ? (input) => onCreateClient(message.proposal!.opId, input)
-                          : undefined
-                      }
-                      onReturnToReview={
-                        onReturnToReview
-                          ? () => onReturnToReview(message.proposal!.opId)
-                          : undefined
-                      }
-                      pendingDecisionCount={
-                        message.proposal.status === 'pending_approval' ? pendingDecisionCount : 0
-                      }
-                      onReopenDecisions={
-                        onReopenDecisions ? () => onReopenDecisions(message.proposal!.opId) : undefined
-                      }
-                    />
-                  </div>
-                ) : null}
+                {/* Proposal card moved to Document Preview panel; chat stream stays clean */}
 
                 {/* Executor warnings, verbatim, associated with this execution message */}
                 {(() => {

@@ -70,6 +70,147 @@ const TRANSIENT_FAILOVER_CATEGORIES = new Set([
 const CHAT_MAX_TOKENS = 1000
 const CHAT_TEMPERATURE = 0.1
 
+type AdapterSuccessResult = Extract<Awaited<ReturnType<typeof streamAdapterChat>>, { ok: true }>
+
+export const PHANTOM_DRAFT_RETRY_INSTRUCTION = [
+  'Your previous reply claimed a document was drafted, created, or ready, but it did not include a "bolu_operation" JSON envelope, so no draft exists. Do not repeat that claim in prose.',
+  'Return the "bolu_operation" envelope now as a ```json code block with operationType "create-document" for the user\'s request.',
+  'Put any unpriced scope or equipment heading (for example "60kva genset exhaust system repair") in "title" and "notes"; never block on its price and never create a unit_price: null line.',
+  'Put transport or logistics charges in "extra_charges" with "withTax": false.',
+  'Include 2 or 3 short, document-specific "followUpChips" inside "bolu_operation".',
+].join(' ')
+
+export const PHANTOM_DRAFT_FALLBACK_TEXT =
+  'I could not prepare the draft yet. Please try again, or tell me the client and the priced items so I can prepare the draft for your review.'
+
+function syntheticSseResponse(text: string): Response {
+  const encoder = new TextEncoder()
+  const completionFrame = encodeBoluCompletionEvent({
+    status: 'complete',
+    reason: 'finish_signal',
+    finishReason: 'stop',
+  })
+  const delta = `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: 'stop' }] })}\n\n`
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(`${delta}${completionFrame}data: [DONE]\n\n`))
+      controller.close()
+    },
+  })
+  return new Response(body, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+    },
+  })
+}
+
+/** Extracts assistant delta text from normalized OpenAI-style SSE. */
+export function extractStreamTextFromSse(sse: string): string {
+  let text = ''
+  for (const line of sse.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) continue
+    const payload = trimmed.slice(5).trim()
+    if (!payload || payload === '[DONE]') continue
+    try {
+      const event = JSON.parse(payload) as Record<string, unknown>
+      const choices = Array.isArray(event.choices) ? (event.choices as Array<Record<string, unknown>>) : []
+      for (const choice of choices) {
+        const delta = choice?.delta as Record<string, unknown> | undefined
+        if (typeof delta?.content === 'string') text += delta.content
+      }
+    } catch {
+      // Ignore non-delta frames and telemetry lines.
+    }
+  }
+  return text
+}
+
+async function readAdapterSseText(response: Response): Promise<string> {
+  return extractStreamTextFromSse(await response.text())
+}
+
+/** True when the user asked for a document or supplied priced items with a client. */
+export function isBoluDocumentDraftRequest(messages: AdapterMessage[]): boolean {
+  const userTexts = messages
+    .filter((message) => message.role === 'user')
+    .map((message) => String(message.content ?? ''))
+  if (userTexts.length === 0) return false
+  const recent = userTexts.slice(-4).join('\n')
+  const hasDocument = /\b(invoice|invoices|quotation|quotations|quote|bill)\b/i.test(recent)
+  if (!hasDocument) return false
+  if (/\b(write|create|draft|prepare|make|issue|raise|bill)\b/i.test(recent)) return true
+  const pricedLines = userTexts
+    .slice(-2)
+    .join('\n')
+    .split(/\r?\n/)
+    .filter((line) => /\b\d[\d,]*(?:\.\d+)?\s*k\b/i.test(line) || /(?:₦|ngn|naira)\s*\d|\b\d[\d,]*(?:\.\d+)?\s*(?:ngn|naira)\b/i.test(line)).length
+  return pricedLines >= 2
+}
+
+/** True when prose claims a draft exists but no bolu_operation envelope is present. */
+export function claimsDocumentDraftWithoutOperation(text: string): boolean {
+  const clean = String(text ?? '')
+  if (!clean.trim()) return false
+  if (/["']bolu_operation["']/.test(clean)) return false
+  const deniesDraft = /\b(?:no|not|nothing|nowhere|never)\b[^.\n]{0,60}\b(?:invoice|quotation|quote|draft|document|created|drafted)\b/i.test(clean)
+  const affirmativeClaim =
+    /\b(?:invoice|quotation|quote|bill|document|draft)\b[^.\n]{0,100}\b(?:is|has been|was)\s+(?:drafted|created|prepared|ready)\b/i.test(clean) ||
+    /\b(?:drafted|created|prepared)\s+(?:with|for)\b/i.test(clean) ||
+    /\b(?:drafted|created|prepared)\s+(?:an?|the|your|this)\s+(?:invoice|quotation|quote|bill|draft|document)\b/i.test(clean)
+  if (deniesDraft && !/\b(?:is|has been)\s+(?:drafted|created|ready)\b/i.test(clean)) return false
+  return affirmativeClaim || /\b(?:invoice|quotation|quote|bill)\b[^.\n]{0,100}\bis\s+ready\b/i.test(clean)
+}
+
+/**
+ * Guards document turns against phantom prose drafts. If the model claims a
+ * draft without emitting bolu_operation, retry once with an explicit repair
+ * instruction. If the retry still omits bolu_operation, return an honest
+ * fallback instead of the false claim.
+ */
+export async function guardPhantomDraftStream(input: {
+  first: AdapterSuccessResult
+  messages: AdapterMessage[]
+  retry: (messages: AdapterMessage[]) => Promise<Awaited<ReturnType<typeof streamAdapterChat>>>
+}): Promise<AdapterSuccessResult> {
+  if (!isBoluDocumentDraftRequest(input.messages)) return input.first
+
+  let firstText = ''
+  try {
+    firstText = await readAdapterSseText(input.first.response.clone())
+  } catch {
+    return input.first
+  }
+  if (!claimsDocumentDraftWithoutOperation(firstText)) return input.first
+
+  const retryMessages: AdapterMessage[] = [
+    ...input.messages,
+    { role: 'assistant', content: firstText },
+    { role: 'user', content: PHANTOM_DRAFT_RETRY_INSTRUCTION },
+  ]
+
+  let retryResult: Awaited<ReturnType<typeof streamAdapterChat>>
+  try {
+    retryResult = await input.retry(retryMessages)
+  } catch {
+    return { ...input.first, response: syntheticSseResponse(PHANTOM_DRAFT_FALLBACK_TEXT) }
+  }
+  if ('diagnostics' in retryResult) {
+    return { ...input.first, response: syntheticSseResponse(PHANTOM_DRAFT_FALLBACK_TEXT) }
+  }
+
+  let retryText = ''
+  try {
+    retryText = await readAdapterSseText(retryResult.response.clone())
+  } catch {
+    retryText = ''
+  }
+  if (/"bolu_operation"/.test(retryText)) return retryResult
+  return { ...retryResult, response: syntheticSseResponse(PHANTOM_DRAFT_FALLBACK_TEXT) }
+}
+
 function jsonError(message: string, status: number, code?: string) {
   return Response.json(code ? { error: message, code } : { error: message }, { status })
 }
@@ -698,16 +839,33 @@ export async function POST(request: Request): Promise<Response> {
         }
 
         // Successful stream on pinned manual connection
-        const headers = new Headers(result.response.headers)
+        const guardedResult = await guardPhantomDraftStream({
+          first: result,
+          messages,
+          retry: async (retryMessages) => {
+            const retryController = new AbortController()
+            const retryTimeoutId = setTimeout(() => retryController.abort(), adapterConfig.timeoutMs)
+            try {
+              return await streamAdapterChat(adapterConfig, retryMessages, {
+                maxTokens: CHAT_MAX_TOKENS,
+                temperature: CHAT_TEMPERATURE,
+                signal: retryController.signal,
+              })
+            } finally {
+              clearTimeout(retryTimeoutId)
+            }
+          },
+        })
+        const headers = new Headers(guardedResult.response.headers)
         headers.set('X-Bolu-Source', 'connection')
         headers.set('X-Bolu-Connection-Id', exactClaimed.connectionId)
         headers.set('X-Bolu-Model', adapterConfig.model)
 
         const startedAt = Date.now()
 
-        const bodyStream = result.response.body
+        const bodyStream = guardedResult.response.body
           ? wrapStreamForFirstTokenBoundary(
-              result.response.body,
+              guardedResult.response.body,
               () => {
                 recordAiSuccess(adminClient, exactClaimed.connectionId, adapterConfig.model).catch((err) => {
                   console.error('[bolu-chat] recordAiSuccess error:', err)
@@ -734,7 +892,7 @@ export async function POST(request: Request): Promise<Response> {
                   tokensPerSecond: metrics.tokensPerSecond,
                 })
               },
-              result.requestStartedAt,
+              guardedResult.requestStartedAt,
             )
           : null
 
@@ -900,7 +1058,24 @@ export async function POST(request: Request): Promise<Response> {
           break
         }
 
-        const headers = new Headers(result.response.headers)
+        const guardedResult = await guardPhantomDraftStream({
+          first: result,
+          messages,
+          retry: async (retryMessages) => {
+            const retryController = new AbortController()
+            const retryTimeoutId = setTimeout(() => retryController.abort(), adapterConfig.timeoutMs)
+            try {
+              return await streamAdapterChat(adapterConfig, retryMessages, {
+                maxTokens: CHAT_MAX_TOKENS,
+                temperature: CHAT_TEMPERATURE,
+                signal: retryController.signal,
+              })
+            } finally {
+              clearTimeout(retryTimeoutId)
+            }
+          },
+        })
+        const headers = new Headers(guardedResult.response.headers)
         headers.set('X-Bolu-Source', 'connection')
         headers.set('X-Bolu-Connection-Id', claimed.connectionId)
         headers.set('X-Bolu-Model', adapterConfig.model)
@@ -910,9 +1085,9 @@ export async function POST(request: Request): Promise<Response> {
 
         const startedAt = Date.now()
 
-        const bodyStream = result.response.body
+        const bodyStream = guardedResult.response.body
           ? wrapStreamForFirstTokenBoundary(
-              result.response.body,
+              guardedResult.response.body,
               () => {
                 recordAiSuccess(adminClient, claimed.connectionId, adapterConfig.model).catch((err) => {
                   console.error('[bolu-chat] recordAiSuccess error:', err)
@@ -939,7 +1114,7 @@ export async function POST(request: Request): Promise<Response> {
                   tokensPerSecond: metrics.tokensPerSecond,
                 })
               },
-              result.requestStartedAt,
+              guardedResult.requestStartedAt,
             )
           : null
 

@@ -214,6 +214,24 @@ export function getConversationStarters(options: GetConversationStartersOptions 
 
 // ── Contextual Follow-up Suggestions ────────────────────────────────────────
 
+/**
+ * Validates model-emitted follow-up chips: non-empty strings, no duplicates,
+ * capped at 3 chips and 120 characters each.
+ */
+export function sanitizeFollowUpChips(raw: unknown, maxCount = 3, maxLength = 120): string[] {
+  if (!Array.isArray(raw)) return []
+  const limit = Math.max(1, Math.min(maxCount, 3))
+  const chips: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const clean = entry.replace(/—/g, ', ').replace(/–/g, '-').trim()
+    if (!clean || clean.length > maxLength || chips.includes(clean)) continue
+    chips.push(clean)
+    if (chips.length >= limit) break
+  }
+  return chips
+}
+
 export interface ContextualSuggestionInput {
   messages: ProductionBoluMessage[]
   activeProposal?: BoluProposal | null
@@ -251,6 +269,24 @@ function isSimilarToRecentUserMessage(suggestion: string, recentUserTexts: strin
  *
  * Returns 2–4 targeted suggestions, or [] if no meaningful next step exists.
  */
+/**
+ * Resolves visible follow-up chips for a thread: validated model chips first,
+ * then proposal chips, then the neutral document-aware fallback generator.
+ */
+export function resolveBoluFollowUps(input: ContextualSuggestionInput): string[] {
+  if (!input.messages || input.messages.length === 0) return []
+  const latestAssistant = [...input.messages]
+    .reverse()
+    .find((message) => message.role === 'assistant' && message.status === 'completed')
+  const metaChips = sanitizeFollowUpChips(
+    (latestAssistant?.metadata as { followUpChips?: unknown } | undefined)?.followUpChips,
+  )
+  if (metaChips.length > 0) return metaChips
+  const proposalChips = sanitizeFollowUpChips(input.activeProposal?.followUpChips)
+  if (proposalChips.length > 0) return proposalChips
+  return generateContextualFollowUps(input)
+}
+
 export function generateContextualFollowUps(input: ContextualSuggestionInput): string[] {
   const { messages, activeProposal, isStreaming } = input
 
@@ -401,22 +437,22 @@ export function generateContextualFollowUps(input: ContextualSuggestionInput): s
 
   // ── Priority 6: Topic Shift away from earlier material/RFQ topics ──
   // If no active proposal binds the conversation to earlier topics, check if the recent turns
-  // have shifted to an entirely different business domain (Freight, Operating Expenses, Receivables).
+  // have shifted to an entirely different business domain (Operating Expenses, Receivables).
+  // Local "Transportation" lines on repair invoices stay in document-aware fallbacks below.
   if (!activeProposal) {
-    const isFreightTopic =
+    const isNeutralLogisticsTopic =
       recentHistory.includes('freight') ||
       recentHistory.includes('haulage') ||
       recentHistory.includes('waybill') ||
-      recentHistory.includes('lagos to abuja') ||
-      (recentHistory.includes('shipping') && !recentHistory.includes('nylon')) ||
-      (recentHistory.includes('transport') && !recentHistory.includes('nylon')) ||
-      recentHistory.includes('delivery cost')
+      recentHistory.includes('shipping') ||
+      recentHistory.includes('delivery cost') ||
+      recentHistory.includes('lagos to abuja')
 
-    if (isFreightTopic) {
+    if (isNeutralLogisticsTopic) {
       return [
-        'Calculate freight per unit for this shipment.',
-        'Check if freight should be billed separately on the invoice.',
-        'Help me prepare a delivery waybill.',
+        'Help me prepare a document from this discussion.',
+        'Check which charges belong on the invoice or quotation.',
+        'Review the commercial details before issuing a document.',
       ].filter((s) => !isSimilarToRecentUserMessage(s, recentUserTexts)).slice(0, 3)
     }
 

@@ -19,6 +19,7 @@ export interface DocumentArtifactState {
     description: string
     quantity: number
     unitPrice: number
+    pricingStatus?: string
   }>
   delivery: number
   dueDate: string | null
@@ -101,6 +102,7 @@ export function InvoicePanel({
         description: i.description,
         quantity: i.quantity,
         unitPrice: i.unit_price,
+        pricingStatus: (i as any).pricingStatus ?? (i.unit_price === 0 ? 'missing_price' : undefined),
       })) ?? [])
     : proposal?.operationType === 'modify-document'
       ? (proposal.itemsChange?.newItems?.map((i, idx) => ({
@@ -373,6 +375,11 @@ export function InvoicePanel({
                         <span className="text-[11px] text-[var(--ac-muted)] block mt-0.5">
                           {line.quantity} × {formatNaira(line.unitPrice)}
                         </span>
+                        {line.pricingStatus === 'missing_price' ? (
+                          <span className="inline-block mt-1 rounded-full border border-amber-400/50 bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:bg-amber-950/40 dark:text-amber-400 dark:border-amber-500/40">
+                            Price needed
+                          </span>
+                        ) : null}
                       </div>
                       <strong className="font-semibold text-[var(--ac-ink)] shrink-0 text-right mt-0.5">
                         {formatNaira(line.quantity * line.unitPrice)}
@@ -427,7 +434,14 @@ export function InvoicePanel({
             {isPendingGate1 ? (
               <div className="p-2.5 rounded-xl border border-amber-500/25 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
                 <Clock className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span className="text-[11px] leading-tight">Review proposal items and prices below or in chat.</span>
+                <span className="text-[11px] leading-tight">
+                  {(() => {
+                    const summary = summarizeProposalDraftItems(proposal!)
+                    return summary.missingPriceItems.length > 0
+                      ? `${summary.missingPriceItems.length} item${summary.missingPriceItems.length === 1 ? '' : 's'} need a price before you can approve.`
+                      : 'Review proposal items and prices below or in chat.'
+                  })()}
+                </span>
               </div>
             ) : null}
 

@@ -5,6 +5,8 @@ import {
   CONVERSATION_STARTER_POOL,
   getConversationStarters,
   generateContextualFollowUps,
+  resolveBoluFollowUps,
+  sanitizeFollowUpChips,
 } from '@/lib/ai-assistant/bolu-suggestions'
 import type { ProductionBoluMessage } from '@/lib/ai-assistant/hooks/types'
 import type { BoluProposal } from '@/lib/ai-assistant/bolu-operations'
@@ -487,7 +489,7 @@ test('Mandatory Progression: 6-turn RFQ dialogue evolves from initial identifica
   assert.ok(turn6Suggestions.includes('Help me prepare a quotation for this item.'))
 })
 
-test('Topic Shift: moving from an earlier RFQ discussion to Freight immediately clears RFQ follow-ups', () => {
+test('Topic Shift: moving from an earlier RFQ discussion to Freight clears RFQ follow-ups and uses neutral fallbacks', () => {
   const messages = [
     // Previous RFQ turns
     createMessage('user', 'I received an RFQ for nylon sheet 190x90x50mm'),
@@ -502,14 +504,41 @@ test('Topic Shift: moving from an earlier RFQ discussion to Freight immediately 
 
   const followUps = generateContextualFollowUps({ messages })
 
-  // Must NOT contain RFQ follow-ups!
+  // Must NOT contain RFQ follow-ups or hardcoded freight/shipment templates.
   assert.ok(!followUps.some((s) => s.toLowerCase().includes('nylon')))
   assert.ok(!followUps.some((s) => s.toLowerCase().includes('supplier enquiry for this material')))
+  assert.ok(!followUps.some((s) => /freight per unit|billed separately|shipment/i.test(s)))
+  assert.ok(followUps.includes('Help me prepare a document from this discussion.'))
+  assert.ok(followUps.includes('Check which charges belong on the invoice or quotation.'))
+})
 
-  // Must present logistics / freight actions:
-  assert.ok(followUps.includes('Calculate freight per unit for this shipment.'))
-  assert.ok(followUps.includes('Check if freight should be billed separately on the invoice.'))
-  assert.ok(followUps.includes('Help me prepare a delivery waybill.'))
+test('Local genset repair with Transportation never yields freight or shipment suggestion chips', () => {
+  const messages = [
+    createMessage('user', 'Write invoice for 4 marconi\n60kva genset exhaust system repair\nExhaust flex 25k\nInsulation wrap 6k\nWelding work 45k\n2 trip Transportation 20k'),
+    createMessage('assistant', 'The invoice for 4 marconi is drafted with the following items.'),
+  ]
+
+  const followUps = generateContextualFollowUps({ messages })
+  assert.ok(!followUps.some((s) => /freight|shipment|per unit|waybill|shipping/i.test(s)))
+})
+
+test('Model-emitted contextual chips win over fallback templates and are validated', () => {
+  const modelChips = [
+    'Add a site note for Breeze genset repair',
+    'Check VAT/WHT on this repair invoice',
+    'Set payment terms for Breeze',
+    'Fourth chip should be trimmed',
+  ]
+  const messages = [
+    createMessage('user', 'Write invoice for 4 marconi\n2 trip Transportation 20k'),
+    createMessage('assistant', 'Prepared the Breeze genset repair invoice draft.', {
+      metadata: { followUpChips: modelChips },
+    }),
+  ]
+  const followUps = resolveBoluFollowUps({ messages })
+  assert.deepEqual(followUps, modelChips.slice(0, 3))
+  assert.ok(!followUps.some((s) => /freight|shipment/i.test(s)))
+  assert.deepEqual(sanitizeFollowUpChips(['  Valid chip  ', '', 42, 'x'.repeat(121), 'Valid chip', 'Second']), ['Valid chip', 'Second'])
 })
 
 test('Topic Shift: moving from an earlier RFQ discussion to Operating Expense yields expense follow-ups', () => {

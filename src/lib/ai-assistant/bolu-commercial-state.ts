@@ -409,6 +409,53 @@ function extractServiceDescription(text: string): string | null {
   return cleaned || null
 }
 
+interface SimplePricedLine {
+  description: string
+  amount: number
+  quantity: number
+  home: 'item' | 'extra-charge'
+  chargeLabel: string | null
+}
+
+/**
+ * Parses a pasted WhatsApp-style priced list where each line ends with its own
+ * amount (`Exhaust flex 25k`). At least two priced lines are required; single
+ * prose amounts keep the existing single-amount flow. Unpriced scope headings
+ * are deliberately skipped so they stay title/notes material.
+ */
+function parseSimplePricedLines(text: string): SimplePricedLine[] {
+  const rows: SimplePricedLine[] = []
+  const stamp = /^\s*\[?\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?,?\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[APap][Mm])?\]?\s*(?:-\s*)?(?:[^:]{1,40}:)?\s*/
+  for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+    let line = rawLine.trim()
+    if (!line) continue
+    line = line.replace(stamp, '').trim()
+    if (!line) continue
+    if (/^(?:write|create|make|draft|prepare|issue|invoice|quotation|quote)\b/i.test(line)) continue
+    const trailing = line.match(/^(.*?)\s+([₦#]?\d[\d,]*(?:\.\d+)?\s*[kKmM]?)$/)
+    if (!trailing) continue
+    const amount = parseAmountToken(trailing[2])
+    if (amount === null || amount <= 0) continue
+    const description = trailing[1].trim()
+    if (!description || !/[a-z]/i.test(description)) continue
+    if (/^(?:plus\s+)?(?:workmanship|transport(?:ation)?|shipping|installation|handling|delivery|service|configuration)\s+(?:fee|charge)\b/i.test(description)) continue
+
+    const multiTrip = description.match(/^(\d{1,2})\s+trips?\s+transport(?:ation)?$/i)
+    if (multiTrip) {
+      const count = Number(multiTrip[1])
+      const label = `Transportation (${count} ${count === 1 ? 'Trip' : 'Trips'})`
+      rows.push({ description: label, amount, quantity: 1, home: 'extra-charge', chargeLabel: label })
+      continue
+    }
+    if (/^transport(?:ation)?$/i.test(description)) {
+      rows.push({ description: 'Transportation', amount, quantity: 1, home: 'extra-charge', chargeLabel: 'Transportation' })
+      continue
+    }
+    rows.push({ description: standardizeDescription(description), amount, quantity: 1, home: 'item', chargeLabel: null })
+  }
+  return rows
+}
+
 function isServiceLike(text: string): boolean {
   return /\brepair\b|\binstallation\b|\binstall\b|\bservice\b|\bmaintenance\b|\bsupply and installation\b/i.test(text)
 }
@@ -698,6 +745,7 @@ export function interpretBoluCommercialTurn(input: {
   // fact in two shapes: each priced row carries its own description, quantity,
   // unit price and amount.
   const columnarLines = parseCommercialRows(text)
+  const simplePricedLines = parseSimplePricedLines(text)
   // A pasted table whose rows did not add up is a question, not a draft: the
   // figures are the user's own, but they contradict each other, so no line is
   // written from them and the generic single-amount path is not allowed to
@@ -880,6 +928,47 @@ export function interpretBoluCommercialTurn(input: {
           basisSourceTurn: null,
         })
       }
+    }
+    state.questions = state.questions.filter((question) => question.field !== 'amountRole')
+  } else if (simplePricedLines.length >= 2) {
+    const lines = [...state.billableLines]
+    const seenIds = new Set(lines.map((line) => line.id))
+    simplePricedLines.forEach((row, index) => {
+      const id = `line-${turnId}-simple-${index + 1}`
+      if (seenIds.has(id)) return
+      seenIds.add(id)
+      lines.push(
+        makeLine({
+          id,
+          description: row.description,
+          quantity: row.quantity,
+          unitPrice: row.amount,
+          source: 'user',
+          home: row.home,
+          amount: row.home === 'extra-charge' ? row.amount : null,
+          chargeLabel: row.chargeLabel,
+          vatApplicable: false,
+        }),
+      )
+    })
+    state.billableLines = lines
+    const recorded = new Set(state.suppliedAmounts.map((entry) => `${entry.amount}:${entry.interpretedRole}`))
+    for (const row of simplePricedLines) {
+      const key = `${row.amount}:line-price`
+      if (recorded.has(key)) continue
+      recorded.add(key)
+      state.suppliedAmounts.push({
+        id: `supplied-${turnId}-${state.suppliedAmounts.length + 1}`,
+        amount: row.amount,
+        provenance: 'supplied',
+        sourceTurn: turnId,
+        sourceText: text,
+        interpretedRole: 'line-price',
+        validation: 'unvalidated',
+        basis: null,
+        basisProvenance: null,
+        basisSourceTurn: null,
+      })
     }
     state.questions = state.questions.filter((question) => question.field !== 'amountRole')
   } else if (allIn) {
